@@ -384,3 +384,85 @@ fn contiguous_mysql_reuses_small_lane_and_fallback_bytes() {
         }
     }
 }
+
+#[test]
+fn postgres_text_specials_need_the_exact_server_spelling() {
+    macro_rules! check {
+        ($d:ty) => {{
+            for (text, value) in [
+                ("NaN", <$d>::NAN),
+                ("Infinity", <$d>::INFINITY),
+                ("-Infinity", <$d>::NEG_INFINITY),
+            ] {
+                let decoded: $d = decode_text(text.as_bytes(), true).unwrap();
+                assert_eq!(decoded.to_bits(), value.to_bits(), "{text}");
+                assert_eq!(
+                    decode_text::<$d>(text.as_bytes(), false),
+                    Err(Error::InvalidInput),
+                    "{text}"
+                );
+            }
+            for text in [
+                "nan",
+                "-NaN",
+                "NaN ",
+                "sNaN",
+                "inf",
+                "-inf",
+                "infinity",
+                "+Infinity",
+                "Infinit",
+                "Infinityx",
+            ] {
+                assert_eq!(
+                    decode_text::<$d>(text.as_bytes(), true),
+                    Err(Error::InvalidInput),
+                    "{text}"
+                );
+            }
+            let finite: $d = decode_text(b"-1.50", true).unwrap();
+            assert_eq!(finite.to_coefficient_and_exponent().unwrap(), (-150, -2));
+        }};
+    }
+    check!(Decimal32);
+    check!(Decimal64);
+    check!(Decimal128);
+}
+
+#[cfg(feature = "sqlx-0_9-postgres")]
+#[test]
+fn sqlx_postgres_accepts_only_the_numeric_oid_all_widths() {
+    use sqlx_0_9::postgres::{PgTypeInfo, types::Oid};
+    use sqlx_0_9::{Postgres, Type};
+    // 0 is no type, 1231 is numeric[], and the last two are never built in.
+    for (oid, accepted) in [
+        (1700, true),
+        (0, false),
+        (1, false),
+        (20, false),
+        (25, false),
+        (701, false),
+        (1231, false),
+        (1699, false),
+        (1701, false),
+        (16_384, false),
+        (u32::MAX, false),
+    ] {
+        let ty = PgTypeInfo::with_oid(Oid(oid));
+        assert_eq!(
+            <Decimal32 as Type<Postgres>>::compatible(&ty),
+            accepted,
+            "{oid}"
+        );
+        assert_eq!(
+            <Decimal64 as Type<Postgres>>::compatible(&ty),
+            accepted,
+            "{oid}"
+        );
+        assert_eq!(
+            <Decimal128 as Type<Postgres>>::compatible(&ty),
+            accepted,
+            "{oid}"
+        );
+    }
+}

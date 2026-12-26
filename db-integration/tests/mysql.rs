@@ -76,10 +76,16 @@ enum Driver {
     Async(mysql_async::Conn),
 }
 
+const OTHER_TYPES: [&str; 3] = [
+    "SELECT CAST(1.5 AS DOUBLE) AS v",
+    "SELECT CAST(15 AS SIGNED) AS v",
+    "SELECT '1.5' AS v",
+];
+
 // Each arm binds the actual public Decimal type, not its Display string.
 // mysql_common intentionally requires an explicit fallible Value conversion.
 macro_rules! decimal_methods {
-    ($insert:ident, $read:ident, $ty:ty, $row:ident) => {
+    ($insert:ident, $read:ident, $reject:ident, $ty:ty, $row:ident) => {
         async fn $insert(&mut self, query: &str, value: Option<$ty>) -> Result<()> {
             match self {
                 #[cfg(feature = "mysql-sqlx")]
@@ -164,6 +170,65 @@ macro_rules! decimal_methods {
                 }
             }
         }
+        // The adapter itself must refuse a column of another type, also where
+        // the driver's own check is skipped.
+        async fn $reject(&mut self) -> Result<()> {
+            match self {
+                #[cfg(feature = "mysql-sqlx")]
+                Self::Sqlx(c) => {
+                    for query in OTHER_TYPES {
+                        let prepared = sqlx::query(query).fetch_one(&mut *c).await?;
+                        let text = sqlx::raw_sql(query).fetch_one(&mut *c).await?;
+                        for row in [prepared, text] {
+                            let column = row.columns()[0].type_info();
+                            assert!(
+                                !<$ty as sqlx::Type<sqlx::MySql>>::compatible(column),
+                                "{query}"
+                            );
+                            assert!(row.try_get::<$ty, _>(0).is_err(), "{query}");
+                            let error = row
+                                .try_get_unchecked::<$ty, _>(0)
+                                .expect_err("column of another type");
+                            assert_eq!(
+                                codec_error(&error),
+                                Some(bidecimal::Error::InvalidInput),
+                                "{query}: {error:?}"
+                            );
+                        }
+                    }
+                }
+                #[cfg(feature = "mysql-diesel")]
+                Self::Diesel(c) => {
+                    for query in OTHER_TYPES {
+                        let error = diesel::sql_query(query)
+                            .get_result::<$row>(c)
+                            .map(|row| row.v)
+                            .expect_err("column of another type");
+                        assert_eq!(
+                            codec_error(&error),
+                            Some(bidecimal::Error::InvalidInput),
+                            "{query}: {error:?}"
+                        );
+                    }
+                }
+                // mysql_common passes values without a column type. Integers and
+                // text are valid decimals there; only binary floats are refused.
+                #[cfg(feature = "mysql-sync")]
+                Self::Sync(c) => {
+                    let row: mysql::Row = c.exec_first(OTHER_TYPES[0], ())?.ok_or("missing row")?;
+                    assert!(row.get_opt::<$ty, _>(0).ok_or("missing field")?.is_err());
+                }
+                #[cfg(feature = "mysql-async")]
+                Self::Async(c) => {
+                    let row: mysql_async::Row = c
+                        .exec_first(OTHER_TYPES[0], ())
+                        .await?
+                        .ok_or("missing row")?;
+                    assert!(row.get_opt::<$ty, _>(0).ok_or("missing field")?.is_err());
+                }
+            }
+            Ok(())
+        }
     };
 }
 impl Driver {
@@ -180,9 +245,9 @@ impl Driver {
         }
     }
 
-    decimal_methods!(insert32, read32, Decimal32, D32);
-    decimal_methods!(insert64, read64, Decimal64, D64);
-    decimal_methods!(insert128, read128, Decimal128, D128);
+    decimal_methods!(insert32, read32, reject32, Decimal32, D32);
+    decimal_methods!(insert64, read64, reject64, Decimal64, D64);
+    decimal_methods!(insert128, read128, reject128, Decimal128, D128);
     async fn execute(&mut self, sql: &str) -> Result<()> {
         match self {
             #[cfg(feature = "mysql-sqlx")]
@@ -483,17 +548,16 @@ fn assert_decode_error(error: Error) {
     {
         return;
     }
-    let mut cause: &(dyn std::error::Error + 'static) = error.as_ref();
+    match codec_error(error.as_ref()) {
+        Some(bidecimal::Error::Inexact | bidecimal::Error::Overflow) => {}
+        Some(value) => panic!("unexpected codec error: {value}"),
+        None => panic!("expected codec precision/range decode error, got {error:?}"),
+    }
+}
+fn codec_error(mut cause: &(dyn std::error::Error + 'static)) -> Option<bidecimal::Error> {
     loop {
         if let Some(value) = cause.downcast_ref::<bidecimal::Error>() {
-            assert!(
-                matches!(
-                    value,
-                    bidecimal::Error::Inexact | bidecimal::Error::Overflow
-                ),
-                "unexpected codec error: {value}"
-            );
-            return;
+            return Some(*value);
         }
         #[cfg(feature = "mysql-diesel")]
         if let Some(diesel::result::Error::DeserializationError(inner)) =
@@ -502,12 +566,8 @@ fn assert_decode_error(error: Error) {
             cause = inner.as_ref();
             continue;
         }
-        match cause.source() {
-            Some(next) => cause = next,
-            None => break,
-        }
+        cause = cause.source()?;
     }
-    panic!("expected codec precision/range decode error, got {error:?}");
 }
 
 #[cfg(feature = "mysql-diesel")]
@@ -562,7 +622,7 @@ async fn suite(mut driver: Driver) -> Result<()> {
         .execute("CREATE TEMPORARY TABLE bid_decimal (v DECIMAL(65,30) NULL)")
         .await?;
     macro_rules! widths {
-        ($ty:ty, $insert:ident, $read:ident, $long:literal) => {{
+        ($ty:ty, $insert:ident, $read:ident, $reject:ident, $long:literal) => {{
             for source in [
                 "1.50",
                 "0",
@@ -637,14 +697,16 @@ async fn suite(mut driver: Driver) -> Result<()> {
                     .await
                     .expect_err("overprecision decimal must fail decode"),
             );
+            driver.$reject().await?;
         }};
     }
-    widths!(Decimal32, insert32, read32, "1234567");
-    widths!(Decimal64, insert64, read64, "1234567890123456");
+    widths!(Decimal32, insert32, read32, reject32, "1234567");
+    widths!(Decimal64, insert64, read64, reject64, "1234567890123456");
     widths!(
         Decimal128,
         insert128,
         read128,
+        reject128,
         "1234567890123456789012345678901234"
     );
     driver.rollback().await?;

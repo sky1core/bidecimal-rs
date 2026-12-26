@@ -361,3 +361,60 @@ fn pg_special_metadata_and_full_digit_validation_all_widths() {
     check_special_semantics::<Decimal64>();
     check_special_semantics::<Decimal128>();
 }
+
+// The expected value is the BigUint of all groups, without decoder arithmetic.
+fn check_long_groups<D: DbDecimal>(precision: usize) {
+    let tails = [0_u16, 1, 10, 90, 100, 123, 1000, 1200, 1234, 5000, 9999];
+    let mut exact = 0;
+    let mut inexact = 0;
+    for lead in [1_u16, 9, 10, 12, 100, 123, 1000, 1234, 9999] {
+        for middle in [0_u16, 1234, 9999] {
+            for count in 8_usize..=11 {
+                for (a, b) in tails.iter().flat_map(|&a| tails.map(|b| (a, b))) {
+                    let mut groups = vec![middle; count];
+                    groups[0] = lead;
+                    groups[count - 2] = a;
+                    groups[count - 1] = b;
+                    let total = groups
+                        .iter()
+                        .fold(BigUint::ZERO, |n, &group| n * 10_000_u32 + group);
+                    let digits = total.to_str_radix(10);
+                    let fits = digits.trim_end_matches('0').len() <= precision;
+                    for (weight, scale) in [(count as i16 - 1, 0), (-1, 4 * count as u16)] {
+                        for sign in [0, 0x4000] {
+                            let bytes = wire(count as u16, weight, sign, scale, &groups);
+                            let result = decode::<D>(&bytes);
+                            if !fits {
+                                assert!(matches!(result, Err(Error::Inexact)), "{groups:?}");
+                                inexact += 1;
+                                continue;
+                            }
+                            let (neg, coefficient, exponent) = result.unwrap().parts().unwrap();
+                            assert_eq!(neg, sign != 0, "{groups:?}");
+                            // The least exponent from -scale up that fits the digits.
+                            let shift = digits.len().saturating_sub(precision) as u32;
+                            assert_eq!(
+                                exponent,
+                                shift as i32 - i32::from(scale),
+                                "{groups:?} scale={scale}"
+                            );
+                            assert_eq!(
+                                BigUint::from(coefficient) * BigUint::from(10_u32).pow(shift),
+                                total,
+                                "{groups:?} scale={scale}"
+                            );
+                            exact += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(exact > 0 && inexact > 0);
+}
+#[test]
+fn pg_long_groups_match_biguint_all_widths() {
+    check_long_groups::<Decimal32>(7);
+    check_long_groups::<Decimal64>(16);
+    check_long_groups::<Decimal128>(34);
+}

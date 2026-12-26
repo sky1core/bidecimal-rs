@@ -103,7 +103,7 @@ enum Driver {
     Async(tokio_postgres::Client),
 }
 macro_rules! decimal_methods {
-    ($insert:ident, $read:ident, $wire:ident, $ty:ty, $row:ident) => {
+    ($insert:ident, $read:ident, $wire:ident, $reject:ident, $ty:ty, $row:ident) => {
         async fn $insert(&mut self, query: &str, value: Option<$ty>) -> Result<()> {
             let context = CaseContext::new(stringify!($ty), format!("{value:?}; query={query}"));
             let result: Result<_> = async {
@@ -197,12 +197,75 @@ macro_rules! decimal_methods {
             .await;
             result.map_err(|error| context.error("wire", error))
         }
+        // The adapter itself must refuse a column of another type, also where
+        // the driver's own check is skipped.
+        async fn $reject(&mut self, query: &str) -> Result<()> {
+            let context = CaseContext::new(stringify!($ty), query);
+            let result: Result<()> = async {
+                match self {
+                    #[cfg(feature = "postgres-sqlx")]
+                    Self::Sqlx(c) => {
+                        let binary = sqlx::query(sqlx::AssertSqlSafe(query))
+                            .fetch_one(&mut *c)
+                            .await?;
+                        let text = sqlx::raw_sql(sqlx::AssertSqlSafe(query))
+                            .fetch_one(c)
+                            .await?;
+                        for row in [binary, text] {
+                            let column = row.columns()[0].type_info();
+                            assert!(
+                                !<$ty as sqlx::Type<sqlx::Postgres>>::compatible(column),
+                                "{query}"
+                            );
+                            assert!(row.try_get::<$ty, _>(0).is_err(), "{query}");
+                            assert_codec_error(
+                                row.try_get_unchecked::<$ty, _>(0)
+                                    .expect_err("column of another type")
+                                    .into(),
+                                bidecimal::Error::InvalidInput,
+                            );
+                        }
+                    }
+                    #[cfg(feature = "postgres-diesel")]
+                    Self::Diesel(c) => assert_codec_error(
+                        diesel::sql_query(query)
+                            .get_result::<$row>(c)
+                            .map(|row| row.v)
+                            .expect_err("column of another type")
+                            .into(),
+                        bidecimal::Error::InvalidInput,
+                    ),
+                    #[cfg(feature = "postgres-sync")]
+                    Self::Sync(c) => {
+                        let error = c
+                            .query_one(query, &[])?
+                            .try_get::<_, $ty>(0)
+                            .expect_err("column of another type");
+                        let source = std::error::Error::source(&error);
+                        assert!(source.is_some_and(|e| e.is::<postgres::types::WrongType>()));
+                    }
+                    #[cfg(feature = "postgres-async")]
+                    Self::Async(c) => {
+                        let error = c
+                            .query_one(query, &[])
+                            .await?
+                            .try_get::<_, $ty>(0)
+                            .expect_err("column of another type");
+                        let source = std::error::Error::source(&error);
+                        assert!(source.is_some_and(|e| e.is::<tokio_postgres::types::WrongType>()));
+                    }
+                }
+                Ok(())
+            }
+            .await;
+            result.map_err(|error| context.error("reject", error))
+        }
     };
 }
 impl Driver {
-    decimal_methods!(insert32, read32, wire32, Decimal32, D32);
-    decimal_methods!(insert64, read64, wire64, Decimal64, D64);
-    decimal_methods!(insert128, read128, wire128, Decimal128, D128);
+    decimal_methods!(insert32, read32, wire32, reject32, Decimal32, D32);
+    decimal_methods!(insert64, read64, wire64, reject64, Decimal64, D64);
+    decimal_methods!(insert128, read128, wire128, reject128, Decimal128, D128);
     async fn execute(&mut self, query: &str) -> Result<()> {
         let context = CaseContext::new("SQL", query);
         let result: Result<_> = async {
@@ -441,7 +504,7 @@ async fn suite(mut driver: Driver) -> Result<()> {
         .await
         .map_err(|error| context.error("setup/execute", error))?;
     macro_rules! widths {
-        ($ty:ty, $bits:ty, $insert:ident, $read:ident, $wire:ident, $long:literal) => {{
+        ($ty:ty, $bits:ty, $insert:ident, $read:ident, $wire:ident, $reject:ident, $long:literal) => {{
             let sources = vec![
                 "1.50".to_owned(),
                 "0".to_owned(),
@@ -555,6 +618,16 @@ async fn suite(mut driver: Driver) -> Result<()> {
                 } else {
                     assert_eq!(got, value);
                 }
+                #[cfg(feature = "postgres-sqlx")]
+                if let Driver::Sqlx(connection) = &mut driver {
+                    let text_got: $ty = sqlx::raw_sql("SELECT v FROM bid_decimal")
+                        .fetch_one(connection)
+                        .await
+                        .map_err(|error| context.error("read/text", error))?
+                        .try_get(0)
+                        .map_err(|error| context.error("read/text", error))?;
+                    assert_eq!(text_got.to_bits(), value.to_bits(), "text {literal}");
+                }
                 let expected = driver
                     .bytes(&format!("SELECT numeric_send('{literal}'::numeric) AS v"))
                     .await
@@ -583,6 +656,14 @@ async fn suite(mut driver: Driver) -> Result<()> {
                     .map_err(|error| context.error("read", error))?
                     .is_none()
             );
+            for query in [
+                "SELECT 1.5::float8 AS v",
+                "SELECT 15::int8 AS v",
+                "SELECT '1.5'::text AS v",
+                "SELECT ARRAY[1.5]::numeric[] AS v",
+            ] {
+                driver.$reject(query).await?;
+            }
             context = CaseContext::new(stringify!($ty), "1.50 cohort");
             let cohort = driver
                 .$read("SELECT 1.50::numeric AS v")
@@ -633,14 +714,25 @@ async fn suite(mut driver: Driver) -> Result<()> {
             }
         }};
     }
-    widths!(Decimal32, u32, insert32, read32, wire32, "1234567");
-    widths!(Decimal64, u64, insert64, read64, wire64, "1234567890123456");
+    widths!(
+        Decimal32, u32, insert32, read32, wire32, reject32, "1234567"
+    );
+    widths!(
+        Decimal64,
+        u64,
+        insert64,
+        read64,
+        wire64,
+        reject64,
+        "1234567890123456"
+    );
     widths!(
         Decimal128,
         u128,
         insert128,
         read128,
         wire128,
+        reject128,
         "1234567890123456789012345678901234"
     );
     context = CaseContext::new("Decimal32", "1234567.00 cohort");

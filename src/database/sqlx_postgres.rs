@@ -7,7 +7,7 @@ use crate::{Decimal32, Decimal64, Decimal128, Error};
 use sqlx_0_9::encode::IsNull;
 use sqlx_0_9::error::BoxDynError;
 use sqlx_0_9::postgres::{PgArgumentBuffer, PgTypeInfo, PgValueFormat, PgValueRef};
-use sqlx_0_9::{Decode, Encode, Postgres, Type, ValueRef};
+use sqlx_0_9::{Decode, Encode, Postgres, Type, TypeInfo, ValueRef};
 
 macro_rules! impl_postgres {
     ($decimal:ty, $maximum_payload:expr) => {
@@ -16,12 +16,14 @@ macro_rules! impl_postgres {
                 PgTypeInfo::with_name("numeric")
             }
             fn compatible(ty: &PgTypeInfo) -> bool {
-                // PgTypeInfo's loose equality can equate an unknown OID to
-                // any declared name. Inspect known OIDs, and use strict name
-                // equality only for unresolved named metadata.
+                // PgTypeInfo's equality accepts any name for an unknown OID, and
+                // type_eq accepts a name with one character more or less.
                 match ty.oid() {
                     Some(oid) => oid.0 == 1700,
-                    None => ty.type_eq(&<Self as Type<Postgres>>::type_info()),
+                    None => {
+                        let name = ty.name();
+                        name.eq_ignore_ascii_case("numeric") || name == "\"numeric\""
+                    }
                 }
             }
         }
@@ -111,6 +113,23 @@ mod tests {
                     Postgres,
                 >>::type_info(
                 )));
+                for name in ["numeric", "NUMERIC", "\"numeric\""] {
+                    let ty = PgTypeInfo::with_name(name);
+                    assert!(<$d as Type<Postgres>>::compatible(&ty), "{name}");
+                }
+                for name in [
+                    "",
+                    "numer",
+                    "numeri",
+                    "numericx",
+                    "numericxy",
+                    "\"NUMERIC\"",
+                ] {
+                    let ty = PgTypeInfo::with_name(name);
+                    assert!(!<$d as Type<Postgres>>::compatible(&ty), "{name}");
+                }
+                let array = PgTypeInfo::array_of("numeric");
+                assert!(!<$d as Type<Postgres>>::compatible(&array));
             }};
         }
         check!(Decimal32);
