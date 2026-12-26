@@ -4,6 +4,60 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 harnesses=(
+    addsub_proofs::route_32_32_32
+    addsub_proofs::route_32_32_64
+    addsub_proofs::route_32_32_128
+    addsub_proofs::route_32_64_32
+    addsub_proofs::route_32_64_64
+    addsub_proofs::route_32_64_128
+    addsub_proofs::route_32_128_32
+    addsub_proofs::route_32_128_64
+    addsub_proofs::route_32_128_128
+    addsub_proofs::route_64_32_32
+    addsub_proofs::route_64_32_64
+    addsub_proofs::route_64_32_128
+    addsub_proofs::route_64_64_32
+    addsub_proofs::route_64_64_64
+    addsub_proofs::route_64_64_128
+    addsub_proofs::route_64_128_32
+    addsub_proofs::route_64_128_64
+    addsub_proofs::route_64_128_128
+    addsub_proofs::route_128_32_32
+    addsub_proofs::route_128_32_64
+    addsub_proofs::route_128_32_128
+    addsub_proofs::route_128_64_32
+    addsub_proofs::route_128_64_64
+    addsub_proofs::route_128_64_128
+    addsub_proofs::route_128_128_32
+    addsub_proofs::route_128_128_64
+    addsub_proofs::route_128_128_128
+    addsub_proofs::special_32_32_32
+    addsub_proofs::special_32_32_64
+    addsub_proofs::special_32_32_128
+    addsub_proofs::special_32_64_32
+    addsub_proofs::special_32_64_64
+    addsub_proofs::special_32_64_128
+    addsub_proofs::special_32_128_32
+    addsub_proofs::special_32_128_64
+    addsub_proofs::special_32_128_128
+    addsub_proofs::special_64_32_32
+    addsub_proofs::special_64_32_64
+    addsub_proofs::special_64_32_128
+    addsub_proofs::special_64_64_32
+    addsub_proofs::special_64_64_64
+    addsub_proofs::special_64_64_128
+    addsub_proofs::special_64_128_32
+    addsub_proofs::special_64_128_64
+    addsub_proofs::special_64_128_128
+    addsub_proofs::special_128_32_32
+    addsub_proofs::special_128_32_64
+    addsub_proofs::special_128_32_128
+    addsub_proofs::special_128_64_32
+    addsub_proofs::special_128_64_64
+    addsub_proofs::special_128_64_128
+    addsub_proofs::special_128_128_32
+    addsub_proofs::special_128_128_64
+    addsub_proofs::special_128_128_128
     kernel::proofs::bounded_128_gap_p00_matches_general
     kernel::proofs::cmp_32_matches_general
     kernel::proofs::comparison_64_negative_dominance
@@ -21,10 +75,89 @@ harnesses=(
     kernel::proofs::div_rem_pow10_k38
     kernel::proofs::div_rem_pow10_outside_table
     kernel::proofs::eq_32_matches_general
+    kernel::proofs::mul_fast_path_128
+    kernel::proofs::mul_fast_path_32
+    kernel::proofs::mul_fast_path_64
     kernel::proofs::power_tables_are_powers_of_ten
     kernel::proofs::strip_trailing_zeros_64_z15
     kernel::proofs::strip_trailing_zeros_64_zero
     kernel::proofs::zero_sign_follows_exact_zero_rule
+    muldiv_proofs::route_32_32_32
+    muldiv_proofs::route_32_32_64
+    muldiv_proofs::route_32_32_128
+    muldiv_proofs::route_32_64_32
+    muldiv_proofs::route_32_64_64
+    muldiv_proofs::route_32_64_128
+    muldiv_proofs::route_32_128_32
+    muldiv_proofs::route_32_128_64
+    muldiv_proofs::route_32_128_128
+    muldiv_proofs::route_64_32_32
+    muldiv_proofs::route_64_32_64
+    muldiv_proofs::route_64_32_128
+    muldiv_proofs::route_64_64_32
+    muldiv_proofs::route_64_64_64
+    muldiv_proofs::route_64_64_128
+    muldiv_proofs::route_64_128_32
+    muldiv_proofs::route_64_128_64
+    muldiv_proofs::route_64_128_128
+    muldiv_proofs::route_128_32_32
+    muldiv_proofs::route_128_32_64
+    muldiv_proofs::route_128_32_128
+    muldiv_proofs::route_128_64_32
+    muldiv_proofs::route_128_64_64
+    muldiv_proofs::route_128_64_128
+    muldiv_proofs::route_128_128_32
+    muldiv_proofs::route_128_128_64
+    muldiv_proofs::route_128_128_128
+    muldiv_proofs::special_32_32_32
+    muldiv_proofs::special_32_32_64
+    muldiv_proofs::special_32_32_128
+    muldiv_proofs::special_32_64_32
+    muldiv_proofs::special_32_64_64
+    muldiv_proofs::special_32_64_128
+    muldiv_proofs::special_32_128_32
+    muldiv_proofs::special_32_128_64
+    muldiv_proofs::special_32_128_128
+    muldiv_proofs::special_64_32_32
+    muldiv_proofs::special_64_32_64
+    muldiv_proofs::special_64_32_128
+    muldiv_proofs::special_64_64_32
+    muldiv_proofs::special_64_64_64
+    muldiv_proofs::special_64_64_128
+    muldiv_proofs::special_64_128_32
+    muldiv_proofs::special_64_128_64
+    muldiv_proofs::special_64_128_128
+    muldiv_proofs::special_128_32_32
+    muldiv_proofs::special_128_32_64
+    muldiv_proofs::special_128_32_128
+    muldiv_proofs::special_128_64_32
+    muldiv_proofs::special_128_64_64
+    muldiv_proofs::special_128_64_128
+    muldiv_proofs::special_128_128_32
+    muldiv_proofs::special_128_128_64
+    muldiv_proofs::special_128_128_128
+    route_proofs::quantize_32
+    route_proofs::quantize_64
+    route_proofs::quantize_128
+    route_proofs::multiple_32
+    route_proofs::multiple_64
+    route_proofs::multiple_128
+    route_proofs::narrow_64_to_32
+    route_proofs::narrow_128_to_32
+    route_proofs::narrow_128_to_64
+    special_proofs::quantize_special_32
+    special_proofs::quantize_special_64
+    special_proofs::quantize_special_128
+    special_proofs::multiple_special_32
+    special_proofs::multiple_special_64
+    special_proofs::multiple_special_128
+    special_proofs::multiple_step_error_32
+    special_proofs::multiple_step_error_64
+    special_proofs::multiple_step_error_128
+    special_proofs::narrow_special_64_to_32
+    special_proofs::narrow_special_128_to_32
+    special_proofs::narrow_special_128_to_64
+    types::proofs::sum_is_negative_gives_the_sign_of_a_nonzero_sum
     layout_proofs::constants_encode_their_fields
     layout_proofs::decode_128_matches_interchange_format
     layout_proofs::decode_32_matches_interchange_format
@@ -41,6 +174,9 @@ harnesses=(
     layout_proofs::public_storage_128_matches_decode
     layout_proofs::public_storage_32_matches_decode
     layout_proofs::public_storage_64_matches_decode
+    layout_proofs::sign_operations_32_change_only_the_sign_bit
+    layout_proofs::sign_operations_64_change_only_the_sign_bit
+    layout_proofs::sign_operations_128_change_only_the_sign_bit
     layout_proofs::unpack_canonical_128_matches_decode
     layout_proofs::widen_32_to_128_and_narrow_back
     layout_proofs::widen_32_to_64_and_narrow_back
@@ -81,28 +217,10 @@ harnesses=(
     parse::proofs::zero_lanes_marks_exactly_the_zero_bytes
 )
 
-expected_count=75
+expected_count=211
 if [[ "${#harnesses[@]}" -ne "$expected_count" ]]; then
     echo "Kani suite definition error: expected $expected_count harnesses, found ${#harnesses[@]}" >&2
     exit 1
 fi
 
-args=()
-for harness in "${harnesses[@]}"; do
-    args+=(--harness "$harness")
-done
-
-log=$(mktemp)
-trap 'rm -f "$log"' EXIT
-
-status=0
-cargo kani -Z stubbing -Z unstable-options \
-    --harness-timeout 30m -j 3 --output-format=terse \
-    --exact "${args[@]}" 2>&1 | tee "$log" || status=$?
-
-expected="Complete - $expected_count successfully verified harnesses, 0 failures, $expected_count total."
-if [[ $status -ne 0 ]] || ! grep -qxF "$expected" "$log"; then
-    echo "Kani suite failed: expected \"$expected\"" >&2
-    exit 1
-fi
-echo "Kani suite passed: $expected_count harnesses"
+printf '%s\n' "${harnesses[@]}" | python3 -I -B verification/kani_suite.py "$@"

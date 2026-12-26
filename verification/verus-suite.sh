@@ -7,26 +7,38 @@ VERUS_VERSION=0.2026.10.18.7d82994
 # Selected-operand ordering adds six proof items; one-sided equality adds two.
 # Removing the widened add window uses two explicit nonlinear identity proofs.
 # Removing its two unused bit-bound lemmas removes six verification items.
-EXPECTED_VERIFIED=386
+# The add/sub goal clauses and the lemma that the kernel contract implies them add fifteen.
+# Generic P=7/P=34 equality and generic ordering add thirty-one.
+# Quantize and width narrowing add seventeen.
+# General multiplication and division add forty-nine.
+# The exact-result lemma for the multiplication fast path adds one.
+EXPECTED_VERIFIED=499
 
 functions=(
     bidecimal::error::Error::clone
     bidecimal::kernel::add_sub
     bidecimal::kernel::add_sub_general
     bidecimal::kernel::canonical
+    bidecimal::kernel::clamped_magnitudes_32
     bidecimal::kernel::clamped_magnitudes_64
+    bidecimal::kernel::cmp
     bidecimal::kernel::cmp_64
     bidecimal::kernel::cmp_128
     bidecimal::kernel::cmp_wide_gap_128
     bidecimal::kernel::digits
     bidecimal::kernel::digits_64
+    bidecimal::kernel::div
     bidecimal::kernel::div_rem_pow10
     bidecimal::kernel::div_rem_pow10_64
     bidecimal::kernel::div_rem_scaled
+    bidecimal::kernel::eq
     bidecimal::kernel::eq_64
+    bidecimal::kernel::eq_general
     bidecimal::kernel::exceeds_max
     bidecimal::kernel::fit
     bidecimal::kernel::is_largest_finite
+    bidecimal::kernel::mul_general
+    bidecimal::kernel::quantize
     bidecimal::kernel::scaled_is_multiple
     bidecimal::kernel::scaled_rem
     bidecimal::kernel::strip_trailing_zeros
@@ -106,6 +118,32 @@ functions=(
     bidecimal::tables::verify_reciprocals_64
     bidecimal::tables::verify_reciprocals_64_from
     bidecimal::tables::verify_reciprocals_from
+    bidecimal::types::narrow
+    bidecimal::verus_goal::add_sub_goal
+    bidecimal::verus_goal::at
+    bidecimal::verus_goal::at_most_max
+    bidecimal::verus_goal::candidate
+    bidecimal::verus_goal::distance
+    bidecimal::verus_goal::exact_fields
+    bidecimal::verus_goal::exact_value
+    bidecimal::verus_goal::least_exponent
+    bidecimal::verus_goal::lemma_closest_is_nearest
+    bidecimal::verus_goal::lemma_finite_at_most_max
+    bidecimal::verus_goal::lemma_higher_representation
+    bidecimal::verus_goal::lemma_least_above_max
+    bidecimal::verus_goal::lemma_least_is_least
+    bidecimal::verus_goal::lemma_lower_representation
+    bidecimal::verus_goal::lemma_rounded_meets_goal
+    bidecimal::verus_goal::lemma_value_le_is_scaled_le
+    bidecimal::verus_goal::magnitude
+    bidecimal::verus_goal::nearest_exp
+    bidecimal::verus_goal::representable
+    bidecimal::verus_goal::result_sign
+    bidecimal::verus_goal::rounding_overflows
+    bidecimal::verus_goal::rounds_to
+    bidecimal::verus_goal::smaller
+    bidecimal::verus_goal::value_eq
+    bidecimal::verus_goal::value_le
     bidecimal::verus_model::abs_int
     bidecimal::verus_model::ceil_result
     bidecimal::verus_model::clamp_exp
@@ -146,8 +184,13 @@ functions=(
     bidecimal::verus_model::lemma_ceil_fits
     bidecimal::verus_model::lemma_comparison_adjusted
     bidecimal::verus_model::lemma_comparison_align_128
+    bidecimal::verus_model::lemma_comparison_clamp_32
     bidecimal::verus_model::lemma_comparison_clamp_64
+    bidecimal::verus_model::lemma_comparison_dominance_32
+    bidecimal::verus_model::lemma_comparison_exact_signs
+    bidecimal::verus_model::lemma_comparison_far_128
     bidecimal::verus_model::lemma_comparison_dominance_64
+    bidecimal::verus_model::lemma_comparison_scale_32
     bidecimal::verus_model::lemma_comparison_scale_64
     bidecimal::verus_model::lemma_comparison_signs
     bidecimal::verus_model::lemma_decimal_digits
@@ -162,8 +205,13 @@ functions=(
     bidecimal::verus_model::lemma_div_scaled_end
     bidecimal::verus_model::lemma_div_scaled_start
     bidecimal::verus_model::lemma_div_scaled_step
+    bidecimal::verus_model::lemma_div_exact_side
+    bidecimal::verus_model::lemma_div_finish
+    bidecimal::verus_model::lemma_div_scale
+    bidecimal::verus_model::lemma_div_sticky_side
     bidecimal::verus_model::lemma_double_power
     bidecimal::verus_model::lemma_exact_bounds
+    bidecimal::verus_model::lemma_exact_rounded
     bidecimal::verus_model::lemma_fit_between
     bidecimal::verus_model::lemma_fit_down
     bidecimal::verus_model::lemma_fit_exact
@@ -177,6 +225,11 @@ functions=(
     bidecimal::verus_model::lemma_long_divide_step
     bidecimal::verus_model::lemma_mul_below
     bidecimal::verus_model::lemma_mul_limbs
+    bidecimal::verus_model::lemma_mul_limb_product
+    bidecimal::verus_model::lemma_mul_powers
+    bidecimal::verus_model::lemma_mul_recompose
+    bidecimal::verus_model::lemma_mul_shift
+    bidecimal::verus_model::lemma_mul_split_limbs
     bidecimal::verus_model::lemma_narrow_align_scale
     bidecimal::verus_model::lemma_narrow_cohort_order
     bidecimal::verus_model::lemma_narrow_compress_bounds
@@ -200,22 +253,30 @@ functions=(
     bidecimal::verus_model::lemma_pow2_above_coefficients
     bidecimal::verus_model::lemma_pow2_below_pow5
     bidecimal::verus_model::lemma_pow2_not_multiple_of_5
+    bidecimal::verus_model::lemma_quotient_rounded_integer
+    bidecimal::verus_model::lemma_quotient_side_eq
+    bidecimal::verus_model::lemma_quotient_side_gap
     bidecimal::verus_model::lemma_reciprocal_64_entry
     bidecimal::verus_model::lemma_reciprocal_entry
     bidecimal::verus_model::lemma_reciprocal_exact
     bidecimal::verus_model::lemma_reciprocal_start
     bidecimal::verus_model::lemma_rounded_transfer
+    bidecimal::verus_model::lemma_rounded_pref_inexact
+    bidecimal::verus_model::lemma_rounded_pref_stripped
+    bidecimal::verus_model::lemma_narrow_same_side
     bidecimal::verus_model::lemma_same_side_eq
     bidecimal::verus_model::lemma_same_side_gap
     bidecimal::verus_model::lemma_scaled_base
     bidecimal::verus_model::lemma_scaled_is_multiple
     bidecimal::verus_model::lemma_scaled_is_multiple_bounds
+    bidecimal::verus_model::lemma_scaled_mul
     bidecimal::verus_model::lemma_scaled_rem_direct
     bidecimal::verus_model::lemma_scaled_rem_start
     bidecimal::verus_model::lemma_scaled_rem_step
     bidecimal::verus_model::lemma_scaled_same
     bidecimal::verus_model::lemma_scaled_total
     bidecimal::verus_model::lemma_scaled_trans
+    bidecimal::verus_model::lemma_split_side
     bidecimal::verus_model::lemma_strip_end
     bidecimal::verus_model::lemma_strip_end_64
     bidecimal::verus_model::lemma_strip_start
@@ -230,6 +291,10 @@ functions=(
     bidecimal::verus_model::odd_shift
     bidecimal::verus_model::recip64_spec
     bidecimal::verus_model::recip_spec
+    bidecimal::verus_model::narrowed
+    bidecimal::verus_model::quantized
+    bidecimal::verus_model::quotient_rounded
+    bidecimal::verus_model::quotient_side
     bidecimal::verus_model::rounded
     bidecimal::verus_model::rounded_up
     bidecimal::verus_model::same_order
@@ -271,11 +336,59 @@ trap 'rm -rf "$work"' EXIT
 printf '%s\n' "${functions[@]}" >"$work/functions.txt"
 printf '%s\n' "${trusted[@]}" >"$work/trusted.txt"
 
-crate=(src/lib.rs --crate-type=lib --crate-name bidecimal --edition 2024 --num-threads 2)
+crate=(src/lib.rs --crate-type=lib --crate-name bidecimal --edition 2024)
+if ! "$verus" "${crate[@]}" --no-verify --emit=dep-info="$work/crate.d" >"$work/sources.txt" 2>&1; then
+    cat "$work/sources.txt" >&2
+    echo "Verus suite failed: the crate does not compile" >&2
+    exit 1
+fi
+
+# Everything the suite reads: the sources that Verus compiles, both scripts, the installed Verus and its environment settings.
+input_digest() {
+    python3 -I - "$VERUS_VERSION" "$work/crate.d" <<'EOF'
+import hashlib, os, sys
+from pathlib import Path
+
+digest = hashlib.sha256()
+for name, value in sorted(os.environ.items()):
+    if name.startswith("VERUS_"):
+        digest.update(repr((name, value)).encode())
+target, _, sources = Path(sys.argv[2]).read_text().splitlines()[0].partition(": ")
+files = [Path(name) for name in sorted(sources.split())]
+if Path("src/lib.rs") not in files:
+    sys.exit("unexpected list of compiled sources")
+files += [path for path in sorted(Path("target/verus", sys.argv[1]).rglob("*")) if path.is_file()]
+files += [Path("verification/verus-suite.sh"), Path("verification/verus_check.py")]
+if "VERUS_Z3_PATH" in os.environ:
+    files.append(Path(os.environ["VERUS_Z3_PATH"]))
+for path in files:
+    digest.update(repr((path.as_posix(), hashlib.sha256(path.read_bytes()).hexdigest())).encode())
+print(digest.hexdigest())
+EOF
+}
+
+passed=target/verus-suite/passed
+inputs=$(input_digest)
+if [[ -f "$passed/$inputs" ]]; then
+    cat "$passed/$inputs"
+    echo "Inputs unchanged since that run; nothing was verified again"
+    exit 0
+fi
+
+crate+=(--num-threads 2)
+"$verus" "${crate[@]}" --no-cheating >"$work/cheat.txt" 2>&1 &
+cheat=$!
 status=0
 "$verus" "${crate[@]}" --output-json --log-dir "$work/log" --log vir-simple >"$work/result.json" 2>"$work/run.txt" || status=$?
 cheat_status=0
-"$verus" "${crate[@]}" --no-cheating >"$work/cheat.txt" 2>&1 || cheat_status=$?
+wait "$cheat" || cheat_status=$?
 
 python3 -I verification/verus_check.py "$work" "$VERUS_VERSION" "$EXPECTED_VERIFIED" "$status" "$cheat_status" \
-    "$work/functions.txt" "$work/trusted.txt"
+    "$work/functions.txt" "$work/trusted.txt" | tee "$work/passed.txt"
+
+if [[ "$(input_digest)" != "$inputs" ]]; then
+    echo "Verus suite failed: the inputs changed while the suite was running" >&2
+    exit 1
+fi
+mkdir -p "$passed"
+mv "$work/passed.txt" "$passed/$inputs"

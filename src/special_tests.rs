@@ -1301,3 +1301,90 @@ fn special_constants_and_negation() {
     let text: String = format!("{}", Decimal32::NEG_INFINITY);
     assert_eq!(text, "-inf");
 }
+
+fn infinite_multiple_steps<T: S>() {
+    for (value, neg) in [(T::pos_inf(), false), (T::neg_inf(), true)] {
+        for dir in [Rounding::TowardNegative, Rounding::TowardPositive] {
+            for step in [fin(false, 0, 0), fin(true, 0, 0), fin(true, 0, -3)] {
+                assert_eq!(
+                    value.round_to_multiple(step, dir),
+                    Err(Error::DivisionByZero)
+                );
+            }
+            for step in [fin(true, 1, 0), fin(true, 5, -2), T::neg_inf()] {
+                assert_eq!(value.round_to_multiple(step, dir), Err(Error::InvalidInput));
+            }
+            for step in [fin(false, 1, 0), fin(false, 5, -2)] {
+                assert_eq!(
+                    value.round_to_multiple(step, dir).map(out),
+                    Ok(Out::Inf(neg))
+                );
+            }
+            assert_eq!(
+                value.round_to_multiple(T::pos_inf(), dir).map(out),
+                Ok(Out::Nan {
+                    neg: false,
+                    signaling: false,
+                    payload: 0
+                })
+            );
+        }
+    }
+}
+
+#[test]
+fn infinite_value_checks_the_step_before_it_is_returned() {
+    infinite_multiple_steps::<Decimal32>();
+    infinite_multiple_steps::<Decimal64>();
+    infinite_multiple_steps::<Decimal128>();
+}
+
+#[test]
+fn specials_narrow_and_compare_between_every_pair_of_widths() {
+    macro_rules! check {
+        ($small:ty, $large:ty, $rounded:ident) => {{
+            let quiet = |neg, payload| Out::Nan {
+                neg,
+                signaling: false,
+                payload,
+            };
+            for (value, expected) in [
+                (<$large>::INFINITY, Out::Inf(false)),
+                (<$large>::NEG_INFINITY, Out::Inf(true)),
+                (<$large>::NAN, quiet(false, 0)),
+                (snan(true, 999_999), quiet(true, 999_999)),
+                (
+                    snan(true, 10_u128.pow(<$small>::DIGITS - 1)),
+                    quiet(true, 0),
+                ),
+            ] {
+                assert_eq!(<$small>::try_from(value).map(out), Ok(expected));
+                for dir in [Rounding::TowardNegative, Rounding::TowardPositive] {
+                    assert_eq!(<$small>::$rounded(value, dir).map(out), Ok(expected));
+                }
+            }
+            let small = ["-inf", "-1", "0", "1", "inf"].map(|s| <$small>::parse(s).unwrap());
+            let large = ["-inf", "-1", "0", "1", "inf"].map(|s| <$large>::parse(s).unwrap());
+            for (i, a) in small.iter().enumerate() {
+                for (j, b) in large.iter().enumerate() {
+                    assert_eq!(a == b, i == j, "{a} {b}");
+                    assert_eq!(b == a, i == j, "{b} {a}");
+                    assert_eq!(a.partial_cmp(b), Some(i.cmp(&j)), "{a} {b}");
+                    assert_eq!(b.partial_cmp(a), Some(j.cmp(&i)), "{b} {a}");
+                }
+                assert!(*a != <$large>::NAN && <$large>::NAN != *a);
+                assert_eq!(a.partial_cmp(&<$large>::NAN), None);
+                assert_eq!(<$large>::NAN.partial_cmp(a), None);
+            }
+            for b in &large {
+                assert!(<$small>::NAN != *b && *b != <$small>::NAN);
+                assert_eq!(<$small>::NAN.partial_cmp(b), None);
+                assert_eq!(b.partial_cmp(&<$small>::NAN), None);
+            }
+            assert!(<$small>::NAN != <$large>::NAN && <$large>::NAN != <$small>::NAN);
+        }};
+    }
+    check!(Decimal32, Decimal64, from_d64_rounded);
+    check!(Decimal32, Decimal128, from_d128_rounded);
+    check!(Decimal64, Decimal128, from_d128_rounded);
+}

@@ -391,3 +391,71 @@ widening_proof!(
     decode_128,
     from_d128_rounded
 );
+
+macro_rules! sign_proofs {
+    ($bits:ty, $format:expr, $decimal:ty, $proof:ident) => {
+        /// Negation, `abs`, `copysign` and the sign tests change or read only
+        /// the highest bit, and every result is a canonical encoding.
+        #[kani::proof]
+        fn $proof() {
+            let x_bits: $bits = kani::any();
+            let s_bits: $bits = kani::any();
+            let (Ok(x), Ok(s)) = (<$decimal>::from_bits(x_bits), <$decimal>::from_bits(s_bits))
+            else {
+                kani::assume(false);
+                return;
+            };
+            let sign: $bits = 1 << ($format.bits - 1);
+            let results = [
+                ((-x).to_bits(), x_bits ^ sign),
+                (x.abs().to_bits(), x_bits & !sign),
+                (x.copysign(s).to_bits(), (x_bits & !sign) | (s_bits & sign)),
+            ];
+            for (got, want) in results {
+                assert_eq!(got, want);
+                let stored = interchange(&$format, want as u128);
+                assert!(stored.is_some() || canonical_special(&$format, want as u128));
+                if let Some(v) = interchange(&$format, x_bits as u128) {
+                    let r = stored.unwrap();
+                    assert!(r.coeff == v.coeff && r.exp == v.exp);
+                    assert_eq!(r.neg, want & sign != 0);
+                }
+            }
+            assert_eq!(x.is_sign_negative(), x_bits & sign != 0);
+            assert_eq!(x.is_sign_positive(), x_bits & sign == 0);
+            kani::cover!(
+                interchange(&$format, x_bits as u128).is_some() && x_bits & sign != 0,
+                "negative finite operand"
+            );
+            kani::cover!(
+                canonical_special(&$format, x_bits as u128)
+                    && (x_bits >> ($format.bits - 6)) & 1 == 1,
+                "NaN operand"
+            );
+            kani::cover!(
+                canonical_special(&$format, x_bits as u128)
+                    && (x_bits >> ($format.bits - 6)) & 1 == 0,
+                "infinite operand"
+            );
+        }
+    };
+}
+
+sign_proofs!(
+    u32,
+    F32,
+    Decimal32,
+    sign_operations_32_change_only_the_sign_bit
+);
+sign_proofs!(
+    u64,
+    F64,
+    Decimal64,
+    sign_operations_64_change_only_the_sign_bit
+);
+sign_proofs!(
+    u128,
+    F128,
+    Decimal128,
+    sign_operations_128_change_only_the_sign_bit
+);

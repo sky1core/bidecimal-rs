@@ -774,6 +774,616 @@ pub(crate) proof fn lemma_add_fit_transfer<W: crate::layout::Width>()
     }
 }
 
+pub(crate) open spec fn quantized<W: crate::layout::Width>(
+    ret: Result<crate::layout::InRange<W>, crate::Error>,
+    v: crate::layout::Unpacked,
+    q: int,
+    dir: crate::Rounding,
+) -> bool {
+    let m = if v.exp <= q { v.exp as int } else { q };
+    let x = v.coeff * pow(10, (v.exp - m) as nat);
+    let unit = pow(10, (q - m) as nat);
+    let up = (dir == crate::Rounding::TowardPositive) != v.neg;
+    let p10 = pow(10, W::LAYOUT.digits as nat);
+    match ret {
+        Ok(r) => {
+            let c = r.view().coeff as int;
+            &&& crate::layout::in_range(r.view(), W::LAYOUT)
+            &&& r.view().neg == v.neg
+            &&& r.view().exp == q
+            &&& up ==> (c - 1) * unit < x && x <= c * unit
+            &&& !up ==> c * unit <= x && x < (c + 1) * unit
+        },
+        Err(e) => {
+            &&& e == crate::Error::InvalidInput
+            &&& up ==> x > (p10 - 1) * unit
+            &&& !up ==> x >= p10 * unit
+        },
+    }
+}
+
+pub(crate) open spec fn narrowed<W: crate::layout::Width>(
+    ret: Result<crate::layout::InRange<W>, crate::Error>,
+    v: crate::layout::Unpacked,
+    dir: Option<crate::Rounding>,
+) -> bool {
+    rounded(ret, v.neg, v.coeff as int, v.exp as int, v.exp as int, dir)
+}
+
+pub(crate) proof fn lemma_narrow_same_side(v: crate::layout::Unpacked, lay: crate::layout::Layout)
+    ensures
+        same_side(10 * v.coeff as int, v.exp as int - 1, v.coeff as int, v.exp as int, lay),
+{
+    let c = v.coeff as int;
+    let e = v.exp as int;
+    lemma_pow0(10);
+    lemma_pow1(10);
+    lemma_scaled_base(10 * c, e - 1, c, e, e - 1);
+    lemma_scaled_base(c, e, 10 * c, e - 1, e - 1);
+    assert(c * pow(10, 1) == 10 * c) by (nonlinear_arith)
+        requires pow(10, 1) == 10;
+    assert((10 * c) * pow(10, 0) == 10 * c) by (nonlinear_arith)
+        requires pow(10, 0) == 1;
+    lemma_same_side_eq(10 * c, e - 1, c, e, lay);
+}
+
+pub(crate) proof fn lemma_split_side(m: int, f: int, c: int, g: nat, s: int, lay: crate::layout::Layout)
+    requires
+        fit_layout(lay),
+        0 <= c,
+        0 <= s < pow(10, g),
+        m == c * pow(10, g) + s,
+        s != 0 ==> pow(10, (lay.digits - 1) as nat) <= c,
+    ensures
+        same_side(10 * c + if s != 0 { 5int } else { 0int }, f + g - 1, m, f, lay),
+{
+    let t = pow(10, g);
+    let e = f + g;
+    lemma_pow0(10);
+    lemma_pow_positive(10, g);
+    assert((e - f) as nat == g);
+    assert((f - f) as nat == 0);
+    assert(c * pow(10, 0) == c);
+    assert(m * pow(10, 0) == m);
+    lemma_scaled_base(m, f, c, e, f);
+    lemma_scaled_base(c, e, m, f, f);
+    lemma_scaled_base(c + 1, e, m, f, f);
+    if s == 0 {
+        lemma_fit_between(c, false, e, 0, c, 0);
+        assert(scaled_le(c, e, m, f) && scaled_le(m, f, c, e));
+        lemma_scaled_trans(10 * c, e - 1, c, e, m, f);
+        lemma_scaled_trans(m, f, c, e, 10 * c, e - 1);
+        lemma_same_side_eq(10 * c, e - 1, m, f, lay);
+    } else {
+        lemma_fit_between(c, true, e, 0, c, 0);
+        assert(!scaled_le(m, f, c, e)) by (nonlinear_arith)
+            requires
+                scaled_le(m, f, c, e) == (m * pow(10, 0) <= c * pow(10, (e - f) as nat)),
+                m * pow(10, 0) == m, pow(10, (e - f) as nat) == t, m == c * t + s, s > 0;
+        assert(!scaled_le(c + 1, e, m, f)) by (nonlinear_arith)
+            requires
+                scaled_le(c + 1, e, m, f) == ((c + 1) * pow(10, (e - f) as nat) <= m * pow(10, 0)),
+                m * pow(10, 0) == m, pow(10, (e - f) as nat) == t, m == c * t + s, s < t;
+        lemma_same_side_gap(c, e, 10 * c + 5, e - 1, m, f, lay);
+    }
+}
+
+pub(crate) proof fn lemma_mul_powers()
+    ensures
+        pow(10, 0) == 1,
+        pow(10, 17) == 100000000000000000int,
+        pow(10, 33) == 1000000000000000000000000000000000int,
+        pow(10, 34) == 10000000000000000000000000000000000int,
+        pow(10, 35) == 100000000000000000000000000000000000int,
+{
+    reveal(pow);
+    assert(pow(10, 0) == 1) by (compute_only);
+    assert(pow(10, 17) == 100000000000000000int) by (compute_only);
+    assert(pow(10, 33) == 1000000000000000000000000000000000int) by (compute_only);
+    assert(pow(10, 34) == 10000000000000000000000000000000000int) by (compute_only);
+    assert(pow(10, 35) == 100000000000000000000000000000000000int) by (compute_only);
+}
+
+pub(crate) proof fn lemma_mul_split_limbs(a: int, b: int, a1: int, a0: int, b1: int, b0: int)
+    requires
+        0 <= a < 10000000000000000000000000000000000int,
+        0 <= b < 10000000000000000000000000000000000int,
+        0 <= a1,
+        0 <= b1,
+        a == a1 * 100000000000000000int + a0,
+        0 <= a0 < 100000000000000000int,
+        b == b1 * 100000000000000000int + b0,
+        0 <= b0 < 100000000000000000int,
+    ensures
+        a1 < 100000000000000000int,
+        b1 < 100000000000000000int,
+        0 <= a0 * b0 < 10000000000000000000000000000000000int,
+        0 <= a0 * b1 < 10000000000000000000000000000000000int,
+        0 <= a1 * b0 < 10000000000000000000000000000000000int,
+        0 <= a1 * b1 < 10000000000000000000000000000000000int,
+{
+    assert(a1 < 100000000000000000int) by (nonlinear_arith)
+        requires a == a1 * 100000000000000000int + a0, 0 <= a0, a < 10000000000000000000000000000000000int;
+    assert(b1 < 100000000000000000int) by (nonlinear_arith)
+        requires b == b1 * 100000000000000000int + b0, 0 <= b0, b < 10000000000000000000000000000000000int;
+    lemma_mul_limb_product(a0, b0);
+    lemma_mul_limb_product(a0, b1);
+    lemma_mul_limb_product(a1, b0);
+    lemma_mul_limb_product(a1, b1);
+}
+
+pub(crate) proof fn lemma_mul_limb_product(x: int, y: int)
+    requires
+        0 <= x < 100000000000000000int,
+        0 <= y < 100000000000000000int,
+    ensures
+        0 <= x * y < 10000000000000000000000000000000000int,
+{
+    lemma_mul_nonnegative(x, y);
+    assert(x * y < 10000000000000000000000000000000000int) by (nonlinear_arith)
+        requires 0 <= x < 100000000000000000int, 0 <= y < 100000000000000000int;
+}
+
+pub(crate) proof fn lemma_mul_recompose(a: int, b: int, a1: int, a0: int, b1: int, b0: int, c0: int, l0: int, c1: int, l1: int)
+    requires
+        0 <= a < 10000000000000000000000000000000000int,
+        0 <= b < 10000000000000000000000000000000000int,
+        0 <= a1,
+        0 <= b1,
+        0 <= c1,
+        a == a1 * 100000000000000000int + a0,
+        0 <= a0 < 100000000000000000int,
+        b == b1 * 100000000000000000int + b0,
+        0 <= b0 < 100000000000000000int,
+        a0 * b0 == c0 * 100000000000000000int + l0,
+        0 <= l0 < 100000000000000000int,
+        a0 * b1 + a1 * b0 + c0 == c1 * 100000000000000000int + l1,
+        0 <= l1 < 100000000000000000int,
+    ensures
+        a * b == (a1 * b1 + c1) * 10000000000000000000000000000000000int + (l1 * 100000000000000000int + l0),
+        0 <= l1 * 100000000000000000int + l0 < 10000000000000000000000000000000000int,
+        0 <= a1 * b1 + c1 < 10000000000000000000000000000000000int,
+{
+    let t = 100000000000000000int;
+    let tt = 10000000000000000000000000000000000int;
+    lemma_mul_split_limbs(a, b, a1, a0, b1, b0);
+    assert(a * b == (a1 * b1) * tt + (a0 * b1 + a1 * b0) * t + a0 * b0) by (nonlinear_arith)
+        requires a == a1 * t + a0, b == b1 * t + b0, t == 100000000000000000int, tt == 10000000000000000000000000000000000int;
+    assert(a * b == (a1 * b1 + c1) * tt + (l1 * t + l0)) by (nonlinear_arith)
+        requires
+            a * b == (a1 * b1) * tt + (a0 * b1 + a1 * b0) * t + a0 * b0,
+            a0 * b0 == c0 * t + l0,
+            a0 * b1 + a1 * b0 + c0 == c1 * t + l1,
+            t == 100000000000000000int, tt == 10000000000000000000000000000000000int;
+    lemma_mul_nonnegative(a1, b1);
+    lemma_mul_nonnegative(a, b);
+    assert(a * b < tt * tt) by (nonlinear_arith)
+        requires 0 <= a < tt, 0 <= b < tt, tt == 10000000000000000000000000000000000int;
+    assert(a1 * b1 + c1 < tt) by (nonlinear_arith)
+        requires
+            a * b == (a1 * b1 + c1) * tt + (l1 * t + l0),
+            a * b < tt * tt, 0 <= l1, 0 <= l0, a1 * b1 >= 0, c1 >= 0,
+            t == 100000000000000000int, tt == 10000000000000000000000000000000000int;
+}
+
+pub(crate) proof fn lemma_mul_shift(h: int, r: int, sh: nat, t: int, s: int, lay: crate::layout::Layout)
+    requires
+        1 <= lay.digits <= 34,
+        0 < h < pow(10, 34),
+        pow(10, sh) <= h < pow(10, sh + 1),
+        0 <= r < pow(10, 34),
+        r == t * pow(10, sh) + s,
+        0 <= t,
+        0 <= s < pow(10, sh),
+    ensures
+        sh <= 33,
+        pow(10, (lay.digits - 1) as nat) <= h * pow(10, (34 - sh) as nat) + t,
+        h * pow(10, (34 - sh) as nat) + t < pow(10, 35),
+        h * pow(10, 34) + r == (h * pow(10, (34 - sh) as nat) + t) * pow(10, sh) + s,
+{
+    let p = pow(10, (34 - sh) as nat);
+    let q = pow(10, sh);
+    lemma_mul_powers();
+    if sh > 33 {
+        lemma_pow_increases(10, 34, sh);
+    }
+    lemma_pow_adds(10, (34 - sh) as nat, sh);
+    lemma_pow_adds(10, (34 - sh) as nat, sh + 1);
+    assert((34 - sh) as nat + sh == 34);
+    assert((34 - sh) as nat + (sh + 1) == 35);
+    lemma_pow10_step(sh);
+    lemma_pow_positive(10, (34 - sh) as nat);
+    lemma_pow_positive(10, sh);
+    lemma_pow_increases(10, (lay.digits - 1) as nat, 34);
+    assert(t < p) by (nonlinear_arith)
+        requires r == t * q + s, 0 <= s, r < pow(10, 34), pow(10, 34) == p * q, q > 0, 0 <= t;
+    assert(pow(10, 34) <= h * p) by (nonlinear_arith)
+        requires q <= h, pow(10, 34) == p * q, p > 0;
+    assert(h * p + t < pow(10, 35)) by (nonlinear_arith)
+        requires h < pow(10, sh + 1), pow(10, sh + 1) == 10 * q, pow(10, 35) == p * pow(10, sh + 1), t < p, p > 0;
+    assert(h * pow(10, 34) + r == (h * p + t) * q + s) by (nonlinear_arith)
+        requires pow(10, 34) == p * q, r == t * q + s;
+}
+
+/// A value in the range of `W` with sign `neg`, coefficient `m` and exponent
+/// `f` satisfies `rounded` for the exact result `m*10^f` with preferred
+/// exponent `f`, with or without a direction.
+pub(crate) proof fn lemma_exact_rounded<W: crate::layout::Width>(
+    r: crate::layout::InRange<W>,
+    neg: bool,
+    m: int,
+    f: int,
+    dir: Option<crate::Rounding>,
+)
+    requires
+        crate::layout::in_range(r.view(), W::LAYOUT),
+        r.view().neg == neg,
+        r.view().coeff as int == m,
+        r.view().exp as int == f,
+    ensures
+        rounded(Ok::<crate::layout::InRange<W>, crate::Error>(r), neg, m, f, f, dir),
+{
+    lemma_pow0(10);
+    assert(m * pow(10, 0) == m);
+    assert(scaled_le(m, f, m, f));
+    assert(clamp_exp(f, W::LAYOUT) == f);
+}
+
+pub(crate) open spec fn quotient_side(m: int, f: int, n: int, d: int, g: int, lay: crate::layout::Layout) -> bool {
+    forall|c: int, e: int|
+        #![trigger fits_above(c, e, lay)]
+        fits_above(c, e, lay) ==> (scaled_le(c, e, m, f) == scaled_le(c * d, e, n, g)) && (scaled_le(m, f, c, e)
+            == scaled_le(n, g, c * d, e))
+}
+
+pub(crate) open spec fn quotient_rounded<W: crate::layout::Width>(
+    ret: Result<crate::layout::InRange<W>, crate::Error>,
+    neg: bool,
+    n: int,
+    d: int,
+    g: int,
+    pref: int,
+    dir: Option<crate::Rounding>,
+) -> bool {
+    exists|m: int, f: int|
+        #![trigger quotient_side(m, f, n, d, g, W::LAYOUT)]
+        quotient_side(m, f, n, d, g, W::LAYOUT) && rounded(ret, neg, m, f, pref, dir)
+}
+
+pub(crate) proof fn lemma_quotient_rounded_integer<W: crate::layout::Width>(
+    ret: Result<crate::layout::InRange<W>, crate::Error>,
+    neg: bool,
+    n: int,
+    g: int,
+    pref: int,
+    dir: Option<crate::Rounding>,
+)
+    requires
+        fit_layout(W::LAYOUT),
+    ensures
+        quotient_rounded(ret, neg, n, 1, g, pref, dir) == rounded(ret, neg, n, g, pref, dir),
+{
+    assert forall|c: int, e: int| #![trigger fits_above(c, e, W::LAYOUT)] fits_above(c, e, W::LAYOUT) implies
+        (scaled_le(c, e, n, g) == scaled_le(c * 1, e, n, g)) && (scaled_le(n, g, c, e) == scaled_le(n, g, c * 1, e)) by {
+        assert(c * 1 == c);
+    }
+    assert(quotient_side(n, g, n, 1, g, W::LAYOUT));
+    if quotient_rounded(ret, neg, n, 1, g, pref, dir) {
+        let (m, f) = choose|m: int, f: int| quotient_side(m, f, n, 1, g, W::LAYOUT) && rounded(ret, neg, m, f, pref, dir);
+        assert forall|c: int, e: int| #![trigger fits_above(c, e, W::LAYOUT)] fits_above(c, e, W::LAYOUT) implies
+            (scaled_le(c, e, m, f) == scaled_le(c, e, n, g)) && (scaled_le(m, f, c, e) == scaled_le(n, g, c, e)) by {
+            assert(c * 1 == c);
+        }
+        assert(same_side(m, f, n, g, W::LAYOUT));
+        lemma_rounded_transfer::<W>(ret, neg, m, f, n, g, pref, dir);
+    }
+}
+
+pub(crate) proof fn lemma_scaled_mul(c1: int, e1: int, c2: int, e2: int, d: int)
+    requires
+        d > 0,
+    ensures
+        scaled_le(c1, e1, c2, e2) == scaled_le(c1 * d, e1, c2 * d, e2),
+{
+    let b = if e1 <= e2 { e1 } else { e2 };
+    lemma_scaled_base(c1, e1, c2, e2, b);
+    lemma_scaled_base(c1 * d, e1, c2 * d, e2, b);
+    let p1 = pow(10, (e1 - b) as nat);
+    let p2 = pow(10, (e2 - b) as nat);
+    assert((c1 * d) * p1 == d * (c1 * p1)) by (nonlinear_arith);
+    assert((c2 * d) * p2 == d * (c2 * p2)) by (nonlinear_arith);
+    if c1 * p1 <= c2 * p2 {
+        lemma_mul_inequality(c1 * p1, c2 * p2, d);
+        lemma_mul_is_commutative(c1 * p1, d);
+        lemma_mul_is_commutative(c2 * p2, d);
+    } else {
+        lemma_mul_strict_inequality(c2 * p2, c1 * p1, d);
+        lemma_mul_is_commutative(c1 * p1, d);
+        lemma_mul_is_commutative(c2 * p2, d);
+    }
+}
+
+pub(crate) proof fn lemma_quotient_side_eq(m: int, f: int, n: int, d: int, g: int, lay: crate::layout::Layout)
+    requires
+        d > 0,
+        scaled_eq(m * d, f, n, g),
+    ensures
+        quotient_side(m, f, n, d, g, lay),
+{
+    assert forall|c: int, e: int| #![trigger fits_above(c, e, lay)] fits_above(c, e, lay) implies (scaled_le(c, e, m, f) == scaled_le(c * d, e, n, g)) && (scaled_le(m, f, c, e) == scaled_le(n, g, c * d, e)) by {
+        lemma_scaled_mul(c, e, m, f, d);
+        lemma_scaled_mul(m, f, c, e, d);
+        if scaled_le(c * d, e, m * d, f) {
+            lemma_scaled_trans(c * d, e, m * d, f, n, g);
+        }
+        if scaled_le(c * d, e, n, g) {
+            lemma_scaled_trans(c * d, e, n, g, m * d, f);
+        }
+        if scaled_le(m * d, f, c * d, e) {
+            lemma_scaled_trans(n, g, m * d, f, c * d, e);
+        }
+        if scaled_le(n, g, c * d, e) {
+            lemma_scaled_trans(m * d, f, n, g, c * d, e);
+        }
+    }
+}
+
+pub(crate) proof fn lemma_quotient_side_gap(q: int, x: int, n: int, d: int, g: int, lay: crate::layout::Layout)
+    requires
+        fit_layout(lay),
+        0 <= q,
+        d > 0,
+        x <= lay.qmin || pow(10, (lay.digits - 1) as nat) <= q,
+        !scaled_le(n, g, q * d, x),
+        !scaled_le((q + 1) * d, x, n, g),
+    ensures
+        quotient_side(10 * q + 5, x - 1, n, d, g, lay),
+        forall|c: int, e: int| #![trigger fits_above(c, e, lay)] fits_above(c, e, lay) ==> !scaled_eq(c, e, 10 * q + 5, x - 1),
+{
+    let m = 10 * q + 5;
+    lemma_pow0(10);
+    assert(q == q * pow(10, 0) + 0);
+    lemma_fit_between(q, true, x, 0, q, 0);
+    lemma_scaled_total(q * d, x, n, g);
+    lemma_scaled_total(n, g, (q + 1) * d, x);
+    assert forall|c: int, e: int| #![trigger fits_above(c, e, lay)] fits_above(c, e, lay) implies
+        (scaled_le(c, e, m, x - 1) == scaled_le(c * d, e, n, g)) && (scaled_le(m, x - 1, c, e) == scaled_le(n, g, c * d, e))
+        && !scaled_eq(c, e, m, x - 1) by {
+        lemma_gap(q, x, lay, c, e);
+        lemma_scaled_mul(c, e, q, x, d);
+        lemma_scaled_mul(q + 1, x, c, e, d);
+        if scaled_le(c, e, q, x) {
+            lemma_scaled_trans(c, e, q, x, m, x - 1);
+            if scaled_le(m, x - 1, c, e) {
+                lemma_scaled_trans(m, x - 1, c, e, q, x);
+            }
+            lemma_scaled_trans(c * d, e, q * d, x, n, g);
+            if scaled_le(n, g, c * d, e) {
+                lemma_scaled_trans(n, g, c * d, e, q * d, x);
+            }
+        } else {
+            lemma_scaled_trans(m, x - 1, q + 1, x, c, e);
+            if scaled_le(c, e, m, x - 1) {
+                lemma_scaled_trans(q + 1, x, c, e, m, x - 1);
+            }
+            lemma_scaled_trans(n, g, (q + 1) * d, x, c * d, e);
+            if scaled_le(c * d, e, n, g) {
+                lemma_scaled_trans((q + 1) * d, x, c * d, e, n, g);
+            }
+        }
+    }
+}
+
+pub(crate) proof fn lemma_div_scale(a: int, b: int, p: nat, da: nat, db: nat, k: nat)
+    requires
+        1 <= p <= 34,
+        0 < a < pow(10, 34),
+        0 < b < pow(10, 34),
+        1 <= da,
+        pow(10, (da - 1) as nat) <= a < pow(10, da),
+        1 <= db,
+        pow(10, (db - 1) as nat) <= b < pow(10, db),
+        k == if p + db >= da { (p + db - da) as nat } else { 0 },
+    ensures
+        da <= 34,
+        db <= 34,
+        k <= 67,
+        a * pow(10, k) < b * pow(10, 35),
+        b * pow(10, (p - 1) as nat) <= a * pow(10, k),
+{
+    if da > 34 {
+        lemma_pow_increases(10, 34, (da - 1) as nat);
+    }
+    if db > 34 {
+        lemma_pow_increases(10, 34, (db - 1) as nat);
+    }
+    lemma_pow_positive(10, k);
+    lemma_pow_positive(10, (p - 1) as nat);
+    lemma_pow_positive(10, (db - 1) as nat);
+    if p + db >= da {
+        let s = p + db;
+        lemma_pow_adds(10, da, k);
+        lemma_pow_adds(10, (da - 1) as nat, k);
+        assert(da + k == s);
+        assert((da - 1) as nat + k == (s - 1) as nat);
+        lemma_pow_adds(10, (db - 1) as nat, p + 1);
+        assert((db - 1) as nat + (p + 1) == s);
+        lemma_pow_adds(10, db, (p - 1) as nat);
+        assert(db + (p - 1) as nat == (s - 1) as nat);
+        lemma_pow_increases(10, p + 1, 35);
+        lemma_pow_positive(10, p + 1);
+        assert(a * pow(10, k) < pow(10, s)) by (nonlinear_arith)
+            requires a < pow(10, da), pow(10, s) == pow(10, da) * pow(10, k), pow(10, k) > 0;
+        assert(pow(10, s) <= b * pow(10, 35)) by (nonlinear_arith)
+            requires
+                pow(10, s) == pow(10, (db - 1) as nat) * pow(10, p + 1),
+                pow(10, (db - 1) as nat) <= b, pow(10, p + 1) <= pow(10, 35), pow(10, p + 1) > 0, b > 0;
+        assert(b * pow(10, (p - 1) as nat) <= a * pow(10, k)) by (nonlinear_arith)
+            requires
+                pow(10, (s - 1) as nat) == pow(10, db) * pow(10, (p - 1) as nat),
+                pow(10, (s - 1) as nat) == pow(10, (da - 1) as nat) * pow(10, k),
+                b < pow(10, db), pow(10, (da - 1) as nat) <= a, pow(10, (p - 1) as nat) > 0, pow(10, k) > 0;
+    } else {
+        lemma_pow0(10);
+        lemma_pow_increases(10, da, 34);
+        lemma_pow_increases(10, 34, 35);
+        lemma_pow_adds(10, db, (p - 1) as nat);
+        lemma_pow_increases(10, db + (p - 1) as nat, (da - 1) as nat);
+        lemma_pow_positive(10, 35);
+        assert(a < b * pow(10, 35)) by (nonlinear_arith)
+            requires a < pow(10, da), pow(10, da) <= pow(10, 34), pow(10, 34) <= pow(10, 35), b >= 1, pow(10, 35) > 0;
+        assert(b * pow(10, (p - 1) as nat) <= a) by (nonlinear_arith)
+            requires
+                pow(10, db + (p - 1) as nat) == pow(10, db) * pow(10, (p - 1) as nat),
+                pow(10, db + (p - 1) as nat) <= pow(10, (da - 1) as nat),
+                b < pow(10, db), pow(10, (da - 1) as nat) <= a, pow(10, (p - 1) as nat) > 0;
+        assert(a * pow(10, 0) == a);
+    }
+}
+
+pub(crate) proof fn lemma_div_exact_side(a: int, b: int, k: nat, q: int, q2: int, zeros: nat, g: int, lay: crate::layout::Layout)
+    requires
+        0 < b,
+        q * b == a * pow(10, k),
+        q == q2 * pow(10, zeros),
+    ensures
+        quotient_side(10 * q2, g - k + zeros - 1, a, b, g, lay),
+{
+    let x = g - k + zeros - 1;
+    let base = g - k - 1;
+    lemma_scaled_base((10 * q2) * b, x, a, g, base);
+    lemma_scaled_base(a, g, (10 * q2) * b, x, base);
+    assert((x - base) as nat == zeros);
+    assert((g - base) as nat == k + 1);
+    lemma_pow10_step(k);
+    assert(((10 * q2) * b) * pow(10, zeros) == a * pow(10, k + 1)) by (nonlinear_arith)
+        requires q * b == a * pow(10, k), q == q2 * pow(10, zeros), pow(10, k + 1) == 10 * pow(10, k);
+    lemma_quotient_side_eq(10 * q2, x, a, b, g, lay);
+}
+
+pub(crate) proof fn lemma_div_sticky_side(a: int, b: int, k: nat, q: int, r: int, g: int, lay: crate::layout::Layout)
+    requires
+        fit_layout(lay),
+        0 < b,
+        0 < r < b,
+        q * b + r == a * pow(10, k),
+        pow(10, (lay.digits - 1) as nat) <= q,
+    ensures
+        quotient_side(10 * q + 5, g - k - 1, a, b, g, lay),
+        forall|c: int, e: int| #![trigger fits_above(c, e, lay)] fits_above(c, e, lay) ==> !scaled_eq(c, e, 10 * q + 5, g - k - 1),
+{
+    let x = g - k;
+    lemma_pow0(10);
+    lemma_pow_positive(10, (lay.digits - 1) as nat);
+    lemma_scaled_base(a, g, q * b, x, x);
+    lemma_scaled_base((q + 1) * b, x, a, g, x);
+    assert((g - x) as nat == k);
+    assert((x - x) as nat == 0);
+    assert(!scaled_le(a, g, q * b, x)) by (nonlinear_arith)
+        requires
+            scaled_le(a, g, q * b, x) == (a * pow(10, k) <= (q * b) * pow(10, 0)),
+            pow(10, 0) == 1, q * b + r == a * pow(10, k), r > 0;
+    assert(!scaled_le((q + 1) * b, x, a, g)) by (nonlinear_arith)
+        requires
+            scaled_le((q + 1) * b, x, a, g) == (((q + 1) * b) * pow(10, 0) <= a * pow(10, k)),
+            pow(10, 0) == 1, q * b + r == a * pow(10, k), r < b;
+    lemma_quotient_side_gap(q, x, a, b, g, lay);
+}
+
+pub(crate) proof fn lemma_rounded_pref_inexact<W: crate::layout::Width>(
+    ret: Result<crate::layout::InRange<W>, crate::Error>,
+    neg: bool,
+    m: int,
+    f: int,
+    p1: int,
+    p2: int,
+    dir: Option<crate::Rounding>,
+)
+    requires
+        forall|c: int, e: int| #![trigger fits_above(c, e, W::LAYOUT)] fits_above(c, e, W::LAYOUT) ==> !scaled_eq(c, e, m, f),
+        rounded(ret, neg, m, f, p1, dir),
+    ensures
+        rounded(ret, neg, m, f, p2, dir),
+{
+    if let Ok(r) = ret {
+        assert(fits_above(r.view().coeff as int, r.view().exp as int, W::LAYOUT));
+    }
+}
+
+pub(crate) proof fn lemma_rounded_pref_stripped<W: crate::layout::Width>(
+    ret: Result<crate::layout::InRange<W>, crate::Error>,
+    neg: bool,
+    q: int,
+    x: int,
+    pref: int,
+    dir: Option<crate::Rounding>,
+)
+    requires
+        0 < q,
+        q % 10 != 0,
+        x < pref,
+        rounded(ret, neg, 10 * q, x - 1, x, dir),
+    ensures
+        rounded(ret, neg, 10 * q, x - 1, pref, dir),
+{
+    if let Ok(r) = ret {
+        let c = r.view().coeff as int;
+        let e = r.view().exp as int;
+        if scaled_eq(c, e, 10 * q, x - 1) {
+            lemma_pow0(10);
+            lemma_pow1(10);
+            if e >= x {
+                lemma_scaled_base(c, e, 10 * q, x - 1, x - 1);
+                lemma_scaled_base(10 * q, x - 1, c, e, x - 1);
+                let g = (e - x) as nat;
+                assert((e - (x - 1)) as nat == g + 1);
+                assert((x - 1 - (x - 1)) as nat == 0);
+                lemma_pow10_step(g);
+                assert(c * pow(10, g) == q) by (nonlinear_arith)
+                    requires c * pow(10, g + 1) == (10 * q) * pow(10, 0), pow(10, g + 1) == 10 * pow(10, g), pow(10, 0) == 1;
+                if e > x {
+                    lemma_pow10_step((g - 1) as nat);
+                    assert(q == (c * pow(10, (g - 1) as nat)) * 10) by (nonlinear_arith)
+                        requires c * pow(10, g) == q, pow(10, g) == 10 * pow(10, (g - 1) as nat);
+                    lemma_mod_multiples_basic(c * pow(10, (g - 1) as nat), 10);
+                    assert(false);
+                }
+                assert(c == q);
+            }
+        }
+    }
+}
+
+pub(crate) proof fn lemma_div_finish<W: crate::layout::Width>(
+    ret: Result<crate::layout::InRange<W>, crate::Error>,
+    neg: bool,
+    n: int,
+    d: int,
+    g: int,
+    coeff: int,
+    sticky: bool,
+    x: int,
+    dir: Option<crate::Rounding>,
+)
+    requires
+        quotient_side(10 * coeff + if sticky { 5int } else { 0int }, x - 1, n, d, g, W::LAYOUT),
+        coeff == 0 ==> x == g && !sticky,
+        !sticky && coeff != 0 && x < g ==> 0 < coeff && coeff % 10 != 0,
+        sticky ==> forall|c: int, e: int| #![trigger fits_above(c, e, W::LAYOUT)] fits_above(c, e, W::LAYOUT)
+            ==> !scaled_eq(c, e, 10 * coeff + 5, x - 1),
+        rounded(ret, neg, 10 * coeff + if sticky { 5int } else { 0int }, x - 1, if g <= x { g } else { x }, dir),
+    ensures
+        quotient_rounded(ret, neg, n, d, g, g, dir),
+{
+    let m = 10 * coeff + if sticky { 5int } else { 0int };
+    if sticky {
+        lemma_rounded_pref_inexact(ret, neg, m, x - 1, if g <= x { g } else { x }, g, dir);
+    } else if coeff != 0 && x < g {
+        lemma_rounded_pref_stripped(ret, neg, coeff, x, g, dir);
+    }
+    assert(quotient_side(m, x - 1, n, d, g, W::LAYOUT) && rounded(ret, neg, m, x - 1, g, dir));
+}
+
 pub(crate) proof fn lemma_scaled_base(c1: int, e1: int, c2: int, e2: int, b: int)
     requires
         b <= e1,
@@ -2824,6 +3434,57 @@ pub(crate) open spec fn comparison_result(r: core::cmp::Ordering, a: crate::layo
     }
 }
 
+pub(crate) proof fn lemma_comparison_scale_32(c: int, k: nat)
+    requires 0 <= c < 10000000int, k <= 7,
+    ensures
+        1 <= pow(10, k) <= 10000000int,
+        0 <= c * pow(10, k) < 100000000000000int,
+        c * pow(10, k) == 0 <==> c == 0,
+{
+    lemma_pow_positive(10, k);
+    lemma_pow_increases(10, k, 7);
+    assert(c * pow(10, k) == 0 <==> c == 0) by (nonlinear_arith)
+        requires 0 <= c, pow(10, k) > 0;
+    assert(pow(10, 7) == 10000000int) by (compute_only);
+    assert(0 <= c * pow(10, k) < 100000000000000int) by (nonlinear_arith)
+        requires 0 <= c < 10000000int, 1 <= pow(10, k) <= 10000000int;
+}
+
+pub(crate) proof fn lemma_comparison_dominance_32(c: int, other: int, k: nat)
+    requires 0 <= c < 10000000int, 0 <= other < 10000000int, k >= 7,
+    ensures
+        same_order(c * pow(10, 7), other, c * pow(10, k), other),
+        c * pow(10, 7) == 0 <==> c == 0,
+        c * pow(10, k) == 0 <==> c == 0,
+{
+    lemma_pow_increases(10, 7, k);
+    assert(pow(10, 7) == 10000000int) by (compute_only);
+    if c > 0 {
+        assert(c * pow(10, k) >= 10000000int) by (nonlinear_arith)
+            requires c > 0, pow(10, k) >= 10000000int;
+    }
+}
+
+pub(crate) proof fn lemma_comparison_clamp_32(a: crate::layout::Unpacked, b: crate::layout::Unpacked, g: int)
+    requires
+        a.coeff < 10000000int, b.coeff < 10000000int,
+        g == if a.exp - b.exp < -7 { -7 } else if a.exp - b.exp > 7 { 7 } else { a.exp - b.exp },
+    ensures
+        same_order(
+            a.coeff * pow(10, (if g > 0 { g } else { 0 }) as nat),
+            b.coeff * pow(10, (if g < 0 { -g } else { 0 }) as nat),
+            a.coeff * pow(10, (a.exp - min_exp(a, b)) as nat),
+            b.coeff * pow(10, (b.exp - min_exp(a, b)) as nat)),
+{
+    lemma_pow0(10);
+    let d = a.exp - b.exp;
+    if d >= 7 {
+        lemma_comparison_dominance_32(a.coeff as int, b.coeff as int, d as nat);
+    } else if d <= -7 {
+        lemma_comparison_dominance_32(b.coeff as int, a.coeff as int, (-d) as nat);
+    }
+}
+
 pub(crate) proof fn lemma_comparison_scale_64(c: int, k: nat)
     requires 0 <= c < 10000000000000000int, k <= 16,
     ensures
@@ -2893,6 +3554,45 @@ pub(crate) proof fn lemma_comparison_signs(a: crate::layout::Unpacked, b: crate:
         requires ex == a.coeff * pow(10, (a.exp - min_exp(a, b)) as nat), a.coeff >= 0, pow(10, (a.exp - min_exp(a, b)) as nat) > 0;
     assert(ey >= 0 && (ey == 0 <==> b.coeff == 0)) by (nonlinear_arith)
         requires ey == b.coeff * pow(10, (b.exp - min_exp(a, b)) as nat), b.coeff >= 0, pow(10, (b.exp - min_exp(a, b)) as nat) > 0;
+}
+
+pub(crate) proof fn lemma_comparison_exact_signs(a: crate::layout::Unpacked, b: crate::layout::Unpacked)
+    ensures
+        a.coeff * pow(10, (a.exp - min_exp(a, b)) as nat) >= 0,
+        b.coeff * pow(10, (b.exp - min_exp(a, b)) as nat) >= 0,
+        a.coeff * pow(10, (a.exp - min_exp(a, b)) as nat) == 0 <==> a.coeff == 0,
+        b.coeff * pow(10, (b.exp - min_exp(a, b)) as nat) == 0 <==> b.coeff == 0,
+        ((a.coeff * pow(10, (a.exp - min_exp(a, b)) as nat) == b.coeff * pow(10, (b.exp - min_exp(a, b)) as nat))
+            && (a.neg == b.neg || a.coeff == 0)) <==> comparison_value(a, b) == comparison_value(b, a),
+{
+    let ex = a.coeff * pow(10, (a.exp - min_exp(a, b)) as nat);
+    let ey = b.coeff * pow(10, (b.exp - min_exp(a, b)) as nat);
+    lemma_pow_positive(10, (a.exp - min_exp(a, b)) as nat);
+    lemma_pow_positive(10, (b.exp - min_exp(a, b)) as nat);
+    assert(ex >= 0 && (ex == 0 <==> a.coeff == 0)) by (nonlinear_arith)
+        requires ex == a.coeff * pow(10, (a.exp - min_exp(a, b)) as nat), a.coeff >= 0, pow(10, (a.exp - min_exp(a, b)) as nat) > 0;
+    assert(ey >= 0 && (ey == 0 <==> b.coeff == 0)) by (nonlinear_arith)
+        requires ey == b.coeff * pow(10, (b.exp - min_exp(a, b)) as nat), b.coeff >= 0, pow(10, (b.exp - min_exp(a, b)) as nat) > 0;
+    lemma_comparison_signs(a, b, ex, ey);
+}
+
+pub(crate) proof fn lemma_comparison_far_128(a: crate::layout::Unpacked, b: crate::layout::Unpacked)
+    requires
+        0 < a.coeff, b.coeff < 10000000000000000000000000000000000int,
+        a.exp - b.exp >= 34,
+    ensures
+        a.coeff * pow(10, (a.exp - min_exp(a, b)) as nat) > b.coeff * pow(10, (b.exp - min_exp(a, b)) as nat),
+{
+    let k = (a.exp - b.exp) as nat;
+    lemma_pow0(10);
+    lemma_pow_increases(10, 34, k);
+    reveal(pow);
+    assert(pow(10, 34) == 10000000000000000000000000000000000int) by (compute_only);
+    assert(b.coeff * pow(10, 0) == b.coeff) by (nonlinear_arith)
+        requires pow(10, 0) == 1;
+    assert(a.coeff * pow(10, k) > b.coeff) by (nonlinear_arith)
+        requires 0 < a.coeff, pow(10, k) >= 10000000000000000000000000000000000int,
+            b.coeff < 10000000000000000000000000000000000int;
 }
 
 pub(crate) proof fn lemma_comparison_adjusted(a: crate::layout::Unpacked, b: crate::layout::Unpacked, da: nat, db: nat)
