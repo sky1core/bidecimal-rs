@@ -401,6 +401,55 @@ fn div_scale_paths_terminating_quotients_and_precision_carry() {
 }
 
 #[test]
+fn div_early_exact_and_native_width_boundaries() {
+    let powers = Powers::new(13200);
+    let edge = u128::from(u64::MAX);
+    let mut pairs = std::vec![
+        (0, 3),
+        (1, 4),
+        (1, 8),
+        (6, 2),
+        (600, 2),
+        (100, 4),
+        (15, 6),
+        (1, 1_u128 << 16),
+        (1, 10_u128.pow(20)),
+        (1, 10_u128.pow(33)),
+        (10_u128.pow(33), 3),
+        (10_u128.pow(33), 10_u128.pow(17)),
+    ];
+    for a in [edge - 1, edge, edge + 1, edge + 2] {
+        for b in [1, 2, 3, edge - 1, edge, edge + 1] {
+            pairs.push((a, b));
+        }
+    }
+    for p in [7, 16, 34] {
+        let limit = 10_u128.pow(p);
+        for q in [limit / 10 - 1, limit / 10, limit - 1, limit] {
+            for offset in [-1_i128, 0, 1] {
+                pairs.push(((q as i128 * 3 + offset) as u128, 3));
+            }
+        }
+    }
+    for af in FORMATS {
+        for bf in FORMATS {
+            for &(ac, bc) in &pairs {
+                if ac >= 10_u128.pow(bounds(af).0) || bc >= 10_u128.pow(bounds(bf).0) {
+                    continue;
+                }
+                for rf in FORMATS {
+                    for diff in exponent_differences(af, bf, rf, decimal_len(ac) - decimal_len(bc))
+                    {
+                        let (ae, be) = exponent_pair(af, bf, diff).unwrap();
+                        signed_pairs(value(ac, ae), af, value(bc, be), bf, rf, &powers);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn div_range_boundaries_overflow_underflow_and_cohorts() {
     let powers = Powers::new(13200);
     for af in FORMATS {
@@ -433,22 +482,57 @@ fn near_zero(rng: &mut Rng, format: Format) -> Finite {
     }
 }
 
-fn random_div(count: u64, powers: &Powers) {
+// This checksum observes the generated inputs only; it neither draws from the
+// RNG nor changes the oracle or assertions. Include both halves of each u128.
+fn division_input_checksum(mut checksum: u64, a: Finite, ai: usize, b: Finite, bi: usize) -> u64 {
+    for (v, width) in [(a, ai), (b, bi)] {
+        for field in [
+            width as u64,
+            u64::from(v.neg),
+            v.coeff as u64,
+            (v.coeff >> 64) as u64,
+            v.exp as i64 as u64,
+        ] {
+            checksum = (checksum ^ field).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    checksum
+}
+
+fn random_div(count: u64, powers: &Powers) -> u64 {
+    let report_progress = count >= 10_000;
+    let mut checksum = 0xcbf2_9ce4_8422_2325;
+    let mut completed_pairs = 0_u64;
     for (ai, af) in FORMATS.into_iter().enumerate() {
         for (bi, bf) in FORMATS.into_iter().enumerate() {
             let mut rng = Rng(0x6a09_e667_f3bc_c908 ^ (ai * 3 + bi) as u64);
-            for _ in 0..count {
-                check(rng.value(af), af, rng.value(bf), bf, powers);
-                check(
-                    near_zero(&mut rng, af),
-                    af,
-                    near_zero(&mut rng, bf),
-                    bf,
-                    powers,
-                );
+            let mut range_start = 1;
+            for iteration in 1..=count {
+                let a = rng.value(af);
+                let b = rng.value(bf);
+                check(a, af, b, bf, powers);
+                if report_progress {
+                    checksum = division_input_checksum(checksum, a, ai, b, bi);
+                }
+                let a = near_zero(&mut rng, af);
+                let b = near_zero(&mut rng, bf);
+                check(a, af, b, bf, powers);
+                if report_progress {
+                    checksum = division_input_checksum(checksum, a, ai, b, bi);
+                }
+                completed_pairs += 2;
+                if report_progress && (iteration % 10_000 == 0 || iteration == count) {
+                    std::eprintln!(
+                        "div progress: widths={ai},{bi} iterations={range_start}..={iteration} completed_pairs={completed_pairs} comparisons={} checksum={checksum:016x} width_complete={}",
+                        completed_pairs * 9,
+                        iteration == count,
+                    );
+                    range_start = iteration + 1;
+                }
             }
         }
     }
+    checksum
 }
 
 #[test]
@@ -461,9 +545,98 @@ fn div_all_width_pairs_bigint_random() {
 fn div_all_width_pairs_bigint_million() {
     let started = Instant::now();
     let powers = Powers::new(13200);
-    random_div(150_000, &powers);
+    let checksum = random_div(150_000, &powers);
     std::eprintln!(
-        "div 2.7 million pairs, 24.3 million directed/exact checks: {:?}",
+        "div terminal: completed_pairs=2700000 comparisons=24300000 checksum={checksum:016x} elapsed={:?}",
         started.elapsed()
     );
+}
+
+// Count actual public-operation/oracle comparisons, not just coefficient pairs.
+// Finite result comparison includes sign, coefficient and exponent, so these
+// tests detect a numerically equal but wrong preferred cohort as well.
+fn check_generated_division_pairs(mut pairs: Vec<(u128, u128)>, powers: &Powers) -> u64 {
+    pairs.sort_unstable();
+    pairs.dedup();
+    let mut comparisons = 0;
+    for af in FORMATS {
+        for bf in FORMATS {
+            for &(ac, bc) in &pairs {
+                if ac >= 10_u128.pow(bounds(af).0) || bc >= 10_u128.pow(bounds(bf).0) {
+                    continue;
+                }
+                for rf in FORMATS {
+                    for diff in exponent_differences(af, bf, rf, decimal_len(ac) - decimal_len(bc))
+                    {
+                        let (ae, be) = exponent_pair(af, bf, diff).unwrap();
+                        signed_pairs(value(ac, ae), af, value(bc, be), bf, rf, powers);
+                        comparisons += 4 * MODES.len() as u64;
+                    }
+                }
+            }
+        }
+    }
+    comparisons
+}
+
+#[test]
+fn div_generated_cancelled_denominators_at_chunk_boundaries() {
+    let mut pairs = Vec::new();
+    let limit = 10_u128.pow(34);
+    // Cancellation of the factor three makes 3/b terminate; its two adjacent
+    // numerators do not terminate. For b = 3*2^n and b = 3*5^n, pick the
+    // termination lengths n that fall immediately before, at or after a
+    // multiple of the chunk size of that divisor.
+    for base in [2_u128, 5] {
+        let mut power = 1;
+        for places in 1_u32..=112 {
+            power *= base;
+            if power >= limit / 3 {
+                break;
+            }
+            let b = 3 * power;
+            let step = 38 - decimal_len(b) as u32;
+            if places <= 2 || places % step <= 1 || places % step == step - 1 {
+                for a in [2, 3, 4, 30] {
+                    pairs.push((a, b));
+                }
+            }
+        }
+    }
+    // b = 3*10^places has places+1 digits, so places 0..=33 gives every chunk
+    // size from 37 down to 4, with quotients exact after multiple chunks for
+    // Decimal128 output.
+    for places in 0..=33 {
+        let b = 3 * 10_u128.pow(places);
+        pairs.extend([(2, b), (3, b), (4, b), (30, b)]);
+    }
+    let comparisons = check_generated_division_pairs(pairs, &Powers::new(13200));
+    std::eprintln!("generated cancelled-denominator comparisons: {comparisons}");
+    assert!(comparisons > 0);
+}
+
+#[test]
+fn div_generated_immediate_exact_precision_and_cohort_edges() {
+    let mut pairs = Vec::new();
+    let limit = 10_u128.pow(34);
+    let native_edge = u128::from(u64::MAX);
+    // q*b/b is mathematically exact before scaling. Powers of ten retain trailing zeros at the
+    // preferred exponent, including q just below/at/above result precision.
+    for zeros in [0, 1, 6, 7, 15, 16, 18, 19, 20, 32, 33] {
+        let power = 10_u128.pow(zeros);
+        for q in [power - 1, power, power + 1] {
+            for b in [1, 3, native_edge - 1, native_edge, native_edge + 1] {
+                if q == 0 || q > (limit - 2) / b {
+                    continue;
+                }
+                let a = q * b;
+                // The neighboring dividends also stress the sticky branch
+                // when precision reduction or exponent clamping is necessary.
+                pairs.extend([(a - 1, b), (a, b), (a + 1, b)]);
+            }
+        }
+    }
+    let comparisons = check_generated_division_pairs(pairs, &Powers::new(13200));
+    std::eprintln!("generated immediate-exact comparisons: {comparisons}");
+    assert!(comparisons > 0);
 }

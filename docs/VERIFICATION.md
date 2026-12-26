@@ -730,7 +730,8 @@ error, rejects a negative infinite step, then zero or negative finite steps,
 keeps an infinite value with a positive finite step, and maps a positive
 infinite step to `NAN`. Its finite complement reaches the finite multiple
 kernel. Width conversions use `special_of` before finite unpacking; finite
-widening preserves fields and finite narrowing uses `fit`.
+widening preserves fields and finite narrowing uses `fit` through the
+Verus-proved `types::narrow` helper.
 `nan` keeps the first NaN's sign and payload if the payload is below
 `10^(P-1)` for the result, otherwise replacing the payload with zero; its
 encoding is always quiet. Bit decoding and sign operations preserve signaling
@@ -814,9 +815,10 @@ spellings and no valid ones. `decimal128_construction_paths_store_small_form` in
 The Kani harnesses in `src/layout_proofs.rs` that check infinities and NaNs are
 `public_storage_32_matches_decode`, `public_storage_64_matches_decode`,
 `public_storage_128_matches_decode`, `constants_encode_their_fields`,
-`widen_32_to_64_and_narrow_back`, `widen_32_to_128_and_narrow_back` and
-`widen_64_to_128_and_narrow_back`. Their exact domains and assertions are in
-the Kani table below. The public-storage proofs independently characterize
+`widen_32_to_64_and_narrow_back`, `widen_32_to_128_and_narrow_back`,
+`widen_64_to_128_and_narrow_back` and the three
+`sign_operations_*_change_only_the_sign_bit` harnesses. Their exact domains
+and assertions are in the Kani table below. The public-storage proofs independently characterize
 canonical special acceptance and bit preservation, but do not check special
 `class` sign/payload fields. Widening compares destination special bits with
 an independently calculated encoding (destination sign and combination field,
@@ -825,9 +827,13 @@ of narrowing back to the quieted source bits. The constant proof checks the
 three special constants' exact bits at every width.
 
 The Verus proofs cover only their stated domains; they do not prove special
-dispatch, special result construction or the public overflow mapping. Those
-rest on source arguments and test coverage, as recorded in the obligations
-table, rather than direct machine proofs over every supported input.
+dispatch, special result construction or the public overflow mapping. The
+Kani harnesses below prove special dispatch and results for addition,
+subtraction, multiplication, division, quantize, rounding to a multiple and
+narrowing width conversion, and the public overflow mapping of addition,
+subtraction, multiplication, division and narrowing. For the other operations
+these rest on the source arguments and test coverage recorded in the
+obligations table.
 
 ## Machine verification and remaining obligations
 
@@ -899,17 +905,23 @@ proof-result files are committed.
 
 ### Direct Kani harnesses
 
-The harnesses in `src/layout_proofs.rs`, `src/kernel_proofs.rs` and
-`src/parse_proofs.rs` are compiled only under `cfg(kani)`. The current suite
-contains 75 harnesses, including 11 Decimal32/Decimal64 database-grammar
-fast-path harnesses. On 2026-11-05, the harness list and checks of
-`verification/kani-suite.sh`, run with `-j 2` instead of its `-j 3`, passed all
-75 harnesses for the current source on aarch64 macOS using Kani 0.68.0. A historical run
-on 2026-10-31 passed the 64 harnesses listed at that time using Kani 0.68.0
+The harnesses in `src/layout_proofs.rs`, `src/kernel_proofs.rs`,
+`src/parse_proofs.rs`, `src/addsub_proofs.rs`, `src/muldiv_proofs.rs`,
+`src/route_proofs.rs`, `src/special_proofs.rs` and `src/types_proofs.rs` are
+compiled only under `cfg(kani)`. The current suite contains 211 harnesses,
+including 11 Decimal32/Decimal64 database-grammar fast-path harnesses,
+three sign-operation harnesses, three multiplication fast-path harnesses, 54 public
+addition/subtraction harnesses, 54 public multiplication/division
+harnesses, 12 harnesses for quantize, rounding to a multiple and narrowing
+with an infinite or NaN operand or, for rounding to a multiple, a zero or
+negative finite step, 9 harnesses for the same three operations with the
+other finite operands and one harness for `types::sum_is_negative`.
+`verification/kani-suite.sh` passed all 211 harnesses on aarch64 macOS using
+Kani 0.68.0 (CBMC 6.11.0). A historical run on 2026-10-31 passed the 64 harnesses listed at that time using Kani 0.68.0
 (CBMC 6.11.0, `nightly-2026-08-21-x86_64-unknown-linux-gnu`) on Linux x86_64.
 Kani uses its own toolchain, not the stable toolchain in `rust-toolchain.toml`.
 Each row is a direct proof of the Rust code over the stated domain and nothing
-more. The files contain only the harnesses listed in the two tables below.
+more. The files contain only the harnesses listed in the five tables below.
 
 Running them is an optional gate, separate from the normal test gates. Install
 the pinned tools with `verification/kani-setup.sh`, then run
@@ -918,10 +930,33 @@ the pinned tools with `verification/kani-setup.sh`, then run
 verification/kani-suite.sh
 ```
 
-The script verifies every harness in both tables with a 30 minute limit per
+The script covers every harness in the five tables with a 30 minute limit per
 harness. It exits with a nonzero status if any listed harness fails, times out
 or is missing, and it checks that the number of verified harnesses equals the
-length of its list.
+number it had to verify. It checks only the verification result of each harness:
+an unsatisfiable cover does not make a harness fail. The log reports how many
+covers of each harness were satisfied.
+
+The script needs Python 3.11 or later. It first generates the goto program of
+every listed harness, reusing the cargo build cache, and then verifies only the
+harnesses without a recorded pass for the same input. The input of a harness is
+its goto program, its attributes (unwind bound, solver, stubs), the verification
+options, the content of the Kani and CBMC binaries and `verification/kani_rules.py`,
+which computes this input and judges the results. Before the program is compared, line and column numbers
+are removed from source locations and from the display names of closures, and the
+compiler's internal numbers are removed from allocation names and from the text of
+Kani's vtable size check. Allocations are renumbered one to one, so distinct ones
+stay distinct. Expressions, types, constants, checks and pragmas are all kept, so
+adding a comment line verifies nothing again and changing a function verifies
+again the harnesses whose program contains it. Each pass is recorded as soon as
+Kani reports it; failures and timeouts are never recorded.
+
+Programs, passes and logs are kept under `target/kani-suite/`; without a recorded
+pass every harness is verified. `--passed DIR` keeps the passes in another directory,
+which several checkouts can share. `--plan` lists the harnesses that need
+verification without running them. `--jobs N` sets how many harnesses are verified
+at once; the default is half the processors, limited to one per 8 GiB of memory: the
+largest harness used 8 GiB.
 
 The harnesses in this first table use no stub.
 
@@ -931,10 +966,12 @@ The harnesses in this first table use no stub.
 | `layout_proofs::encode_32_round_trips_every_in_range_field`, `layout_proofs::encode_64_round_trips_every_in_range_field`, `layout_proofs::encode_128_round_trips_every_in_range_field` | every sign, coefficient `c<10^P` and exponent in `qmin..=qmax` | The checked constructor accepts the fields, and encoding then decoding returns the same fields. | Kani 0.68.0 / CBMC 6.11.0 |
 | `layout_proofs::in_range_32_accepts_exactly_the_layout_bounds`, `layout_proofs::in_range_64_accepts_exactly_the_layout_bounds`, `layout_proofs::in_range_128_accepts_exactly_the_layout_bounds` | every sign, `u128` coefficient and `i128` exponent | The checked constructor accepts exactly the interchange-format bounds and keeps the fields unchanged. | Kani 0.68.0 / CBMC 6.11.0 |
 | `layout_proofs::public_storage_32_matches_decode`, `layout_proofs::public_storage_64_matches_decode`, `layout_proofs::public_storage_128_matches_decode` | every bit pattern | `from_bits` accepts exactly finite-decodable or independently canonical special patterns and preserves their bits. Finite `class` fields and zero/positive/negative tests agree with decoding. Accepted specials have a non-finite `class`, are neither zero nor finite, and `is_nan` agrees with the combination field. | Kani 0.68.0 / CBMC 6.11.0 |
+| `layout_proofs::sign_operations_32_change_only_the_sign_bit`, `layout_proofs::sign_operations_64_change_only_the_sign_bit`, `layout_proofs::sign_operations_128_change_only_the_sign_bit` | every pair of bit patterns accepted by `from_bits` of the named width | Negation, `abs` and `copysign` return the operand's bits with only the highest bit flipped, cleared or copied from the second operand. Each result is a canonical finite encoding or a canonical infinity or NaN under the independent reading of the interchange format, and a finite result keeps the operand's coefficient and exponent with the new sign. `is_sign_negative` is the highest bit and `is_sign_positive` its negation, for zeros, infinities and NaNs too. All three cover goals per width are satisfied, for negative finite, NaN and infinite operands. | Kani 0.68.0 / CBMC 6.11.0 |
 | `layout_proofs::is_zero_32_matches_class`, `layout_proofs::is_zero_64_matches_class`, `layout_proofs::is_zero_128_matches_class` | every bit pattern accepted by `from_bits` of the named width | The direct stored-bit `is_zero` test equals `matches!(class(), Class::Finite(v) if v.coeff == 0)`, including both zero signs, every cohort, infinities and NaNs. No stub is used. | Kani 0.68.0 / CBMC 6.11.0 |
 | `layout_proofs::unpack_canonical_128_matches_decode` | every finite canonical `u128` pattern | Both canonical Decimal128 extraction and the sealed operand unpacking used by arithmetic agree with decoding; public construction accepts these bits. | Kani 0.68.0 / CBMC 6.11.0 |
 | `layout_proofs::constants_encode_their_fields` | `ZERO`, `MAX`, `MIN`, `NAN`, `INFINITY` and `NEG_INFINITY` of each width | Finite constants have the expected fields; special constants have the independently specified canonical bits. | Kani 0.68.0 / CBMC 6.11.0 |
 | `layout_proofs::widen_32_to_64_and_narrow_back`, `layout_proofs::widen_32_to_128_and_narrow_back`, `layout_proofs::widen_64_to_128_and_narrow_back` | every accepted bit pattern of the narrower width, both directions | Finite widening preserves decoded fields and narrowing returns the original bits. Special widening matches independently computed destination bits, preserves NaN/infinity classification and sign, and checked and directed narrowing return the original bits with the signaling bit cleared. | Kani 0.68.0 / CBMC 6.11.0 |
+| `addsub_proofs::special_R_A_B` for every result width `R` and operand widths `A`, `B` in 32, 64 and 128 (27 harnesses) | every pair of encodings accepted by `from_bits` of widths `A` and `B` of which at least one is an infinity or NaN; `add`, `sub`, `add_rounded` and `sub_rounded` with both directions | The result is `Ok` with the bits that the rules of docs/SPEC.md "Infinity and NaN" and "Addition and Subtraction", applied by an independent reading of the operand bits with the format parameters written out in the harness, give: a quiet NaN with the sign and payload of the first NaN operand and a payload of at least `10^(P-1)` replaced by zero; for two infinities, the infinity when their effective signs agree and `NAN` otherwise; otherwise the infinite operand's infinity, with the sign of `b` inverted for subtraction. | Kani 0.68.0 / CBMC 6.11.0 |
 | `kernel::proofs::power_tables_are_powers_of_ten` | every table index | `pow10(k)=10^k` for `k<=38` and `pow10_64(k)=10^k` for `k<=19`. | Kani 0.68.0 / CBMC 6.11.0 |
 | `kernel::proofs::digits_is_the_decimal_length`, `kernel::proofs::digits_64_is_the_decimal_length` | every `u128` or `u64` | The result is the decimal length, with zero for zero. | Kani 0.68.0 / CBMC 6.11.0 |
 | `kernel::proofs::div_rem_pow10_outside_table`, `kernel::proofs::div_rem_pow10_64_outside_table` | every `x` and every `k` with `k=0` or `k>=39` (`k>=20` for 64 bits) | The identity branch and the quotient-zero branch. | Kani 0.68.0 / CBMC 6.11.0 |
@@ -942,9 +979,9 @@ The harnesses in this first table use no stub.
 | `kernel::proofs::div_rem_pow10_64_k15` through `kernel::proofs::div_rem_pow10_64_k19` | `x<2^63`, the named `k` only | `x=q*10^k+r` and `r<10^k`. | Kani 0.68.0 / CBMC 6.11.0 |
 | `kernel::proofs::strip_trailing_zeros_64_zero`, `kernel::proofs::strip_trailing_zeros_64_z15` | zero; and `unit*10^15` with `unit` not a multiple of ten and `unit<10` | The result is `(0, 0)`, respectively `(unit, 15)`. | Kani 0.68.0 / CBMC 6.11.0 |
 | `kernel::proofs::zero_sign_follows_exact_zero_rule` | both operand signs, no direction and both directions | The sign of an exact zero result follows the stated rule. | Kani 0.68.0 / CBMC 6.11.0 |
-| `kernel::proofs::eq_32_matches_general`, `kernel::proofs::cmp_32_matches_general` | finite canonical Decimal32 operands (`P=7`), every exponent pair in `-101..=90`, with no gap restriction | The equal-exponent and clamped `eq`/`cmp` paths agree with `cmp_general` over the whole finite canonical Decimal32 domain. | Kani 0.68.0 / CBMC 6.11.0 |
+| `kernel::proofs::eq_32_matches_general`, `kernel::proofs::cmp_32_matches_general` | finite canonical Decimal32 operands (`P=7`), every exponent pair in `-101..=90`, with no gap restriction | The equal-exponent and clamped `eq`/`cmp` paths agree with `cmp_general` over the whole finite canonical Decimal32 domain. These harnesses cross-check the paths independently of the Verus proof in the `kernel::eq`, `kernel::cmp` row. | Kani 0.68.0 / CBMC 6.11.0 |
 | `kernel::proofs::comparison_64_negative_dominance`, `kernel::proofs::comparison_64_positive_dominance` | finite canonical W64 operands, every exponent pair with gap `<=-16` or `>=16`, respectively | A nonzero larger-exponent coefficient dominates; its sign decides order and equality is false. A zero there compares as zero with the other signed operand, with both zero signs equal. These retain an independent numeric check through the generic W64 entry points after extraction of the Verus-proved functions; they are not needed to complete the whole-domain Verus proof. | Kani 0.68.0 / CBMC 6.11.0 |
-| `kernel::proofs::bounded_128_gap_p00_matches_general` | finite canonical Decimal128 operands, gap 0 only | P=34 equality and ordering agree with the Kani-only `cmp_general` at gap 0. Retained as an independent reference-agreement check for equality, which the new ordering proof does not cover; it is not a whole-domain equality proof. | Kani 0.68.0 / CBMC 6.11.0 |
+| `kernel::proofs::bounded_128_gap_p00_matches_general` | finite canonical Decimal128 operands, gap 0 only | P=34 equality and ordering agree with the Kani-only `cmp_general` at gap 0. The Verus rows for `kernel::eq`, `kernel::eq_general` and `kernel::cmp_128` prove P=34 equality and ordering for every gap. | Kani 0.68.0 / CBMC 6.11.0 |
 | `parse::proofs::zero_lanes_marks_exactly_the_zero_bytes` | every `u64` | The mark is `0x80` exactly in the zero byte lanes. | Kani 0.68.0 / CBMC 6.11.0 |
 | `parse::proofs::parse_eight_reads_eight_ascii_digits` | every 8-byte array | The result is the decimal value when all bytes are ASCII digits and `None` otherwise. | Kani 0.68.0 / CBMC 6.11.0 |
 | `parse::proofs::load_short_len0` through `parse::proofs::load_short_len8` | every byte slice of length 0 to 8; together these lengths are every length its callers pass | The bytes are loaded little-endian into the low lanes. | Kani 0.68.0 / CBMC 6.11.0 |
@@ -963,11 +1000,59 @@ the proof.
 | `parse::proofs::parse_64_fast_path_len8` | every ASCII string of length 8, every direction and no direction | The same property for `parse_64`, with a coefficient below `10^16`. | `parse_general_with_grammar` and `parse_chunks` are replaced by `kani::assume(false)` | non-ASCII bytes; every other length; every input that reaches `parse_general_with_grammar` or `parse_chunks`, and those parsers themselves | Kani 0.68.0 / CBMC 6.11.0 |
 | `parse::proofs::parse_32_decimal_fast_path_len0` through `parse::proofs::parse_32_decimal_fast_path_len9`, `parse::proofs::parse_64_decimal_fast_path_len8` | every ASCII string of length 0 to 9 for Decimal32 and length 8 for Decimal64, every rounding direction and no direction | The database grammar (`ALLOW_EXPONENT=false`) fast-path results match the plain decimal reading: sign, coefficient and exponent agree, the coefficient stays below the width's precision limit, and `InvalidInput` occurs only for invalid text whose body is at most one byte. | `parse_general_with_grammar` and `parse_chunks` are replaced by `kani::assume(false)` | non-ASCII bytes; inputs that reach either fallback, and the fallback parsers themselves | Kani 0.68.0 / CBMC 6.11.0 |
 
+The harnesses in this third table replace the addition, subtraction,
+multiplication and division kernels, `kernel::quantize`,
+`kernel::round_to_multiple`, `types::narrow`, `types::sum_is_negative` and
+`kernel::cmp` with stubs. Each stub asserts a precondition of the function it
+replaces (for the addition and subtraction kernels their Verus `requires`; for
+`kernel::mul`, `kernel::div`, `types::narrow` and `sum_is_negative` the
+Decimal128 range of the operands; for `kernel::quantize` and
+`kernel::round_to_multiple` the range of the operand width, which
+`InRange::unchecked` requires; for `kernel::cmp` the W128 format and the
+Decimal128 range of both operands, the `requires` of `kernel::cmp` at W128), records its
+arguments and returns an arbitrary result: any `InRange` value of the result
+width or any error for the kernels, `kernel::quantize`,
+`kernel::round_to_multiple` and `types::narrow`, either sign for
+`sum_is_negative` and any ordering for `kernel::cmp`. The code between the
+stubs runs unchanged.
+
+| Harness | Domain | Property | Stub | Outside the proof | Tool |
+|---|---|---|---|---|---|
+| `addsub_proofs::route_R_A_B` for every result width `R` and operand widths `A`, `B` in 32, 64 and 128 (27 harnesses) | every pair of finite canonical encodings of widths `A` and `B`; `add`, `sub`, `add_rounded` and `sub_rounded` with both directions | `kernel::add_sub` is called once at width `R` with the decoded operands, the subtract flag and the direction, which meet its precondition. If it returns a value, the public result is the BID encoding of that value, computed by an independent encoder in the harness, and no general kernel is called. Otherwise exactly one of `kernel::add_sub_general` and `narrow::add_sub_general` is called with the same arguments, and its precondition holds; its `Ok` value is encoded, `Err(Overflow)` gives `Err(Overflow)` without a direction and otherwise the docs/SPEC.md overflow result of the direction for the sign that `sum_is_negative`, called once with the decoded operands and the subtract flag, returns, and any other error is returned unchanged. No panic occurs. | `kernel::add_sub`, `kernel::add_sub_general`, `narrow::add_sub_general` and `types::sum_is_negative`, as described above | the results of the four stubbed functions; their Verus contracts state the kernel results, and the next row states the result of `sum_is_negative` | Kani 0.68.0 / CBMC 6.11.0 |
+| `types::proofs::sum_is_negative_gives_the_sign_of_a_nonzero_sum` | every pair of operands with any sign, a `u128` coefficient below `10^34` and an exponent in `-6176..=6111`, and both values of the subtract flag | Let `y_neg` be the sign of `y`, inverted for subtraction. When `x.neg == y_neg` and at least one coefficient is nonzero, the result is `x.neg` and `kernel::cmp` is not called. Otherwise `kernel::cmp` is called once, at W128, with the magnitudes of `x` and `y` (sign cleared, coefficient and exponent unchanged), and its precondition holds. If it returns `Less` the result is `y_neg`, and if it returns `Greater` the result is `x.neg`: the effective sign of the operand with the larger magnitude. `Equal` with opposite effective signs is a zero sum, outside the function's contract. Every cover is satisfied: both orders and a subtraction of two operands with the same sign. | `kernel::cmp`, as described above | the ordering that `kernel::cmp` returns. Verus proves that `kernel::cmp` at W128 returns the order of the exact values over the Decimal128 range. The connection between the Kani and Verus results is a source argument | Kani 0.68.0 / CBMC 6.11.0 |
+| `muldiv_proofs::route_R_A_B` for every result width `R` and operand widths `A`, `B` in 32, 64 and 128 (27 harnesses) | every pair of finite canonical encodings of widths `A` and `B`; `mul`, `mul_rounded`, `div` and `div_rounded` with both directions | For division by a zero, neither kernel is called, and the result is `NAN` for a zero dividend and otherwise the infinity with the XOR of the operand signs. Otherwise the kernel of the operation, `kernel::mul` or `kernel::div`, is called once at width `R` with the decoded operands and the direction, within the asserted range, and the other kernel is not called. Its `Ok` value is encoded, computed by the independent encoder in the harness; `Err(Overflow)` gives `Err(Overflow)` without a direction and otherwise the docs/SPEC.md overflow result of the direction for the XOR of the operand signs; any other error is returned unchanged. No panic occurs. Every cover is satisfied: a value from the multiplication kernel, a negative quotient overflow with a direction, and a nonzero value over zero. | `kernel::mul` and `kernel::div`, as described above | the results of the two kernels, covered by the `mul_fast_path_*` harnesses and the Verus rows for `kernel::mul_general` and `kernel::div` within their stated domains | Kani 0.68.0 / CBMC 6.11.0 |
+| `route_proofs::quantize_32`, `route_proofs::quantize_64`, `route_proofs::quantize_128` | every finite canonical encoding of the named width, every `i32` target exponent and both directions | `kernel::quantize` is called once at the named width with the decoded value, the target exponent and the direction, within the asserted range. Its `Ok` value is encoded, computed by the independent encoder in the harness, and any error is returned unchanged. No panic occurs. Every cover is satisfied: a negative zero. | `kernel::quantize`, as described above | the result of `kernel::quantize`, covered by its Verus row | Kani 0.68.0 / CBMC 6.11.0 |
+| `route_proofs::multiple_32`, `route_proofs::multiple_64`, `route_proofs::multiple_128` | every pair of finite canonical encodings of the named width, zero and negative steps included, and both directions | `kernel::round_to_multiple` is called once at the named width with the decoded value, the decoded step and the direction, within the asserted range. Its `Ok` value is encoded, computed by the independent encoder in the harness, and any error is returned unchanged. No panic occurs. Every cover is satisfied: a zero step and a nonzero negative step. | `kernel::round_to_multiple`, as described above | the result of `kernel::round_to_multiple`. Its zero and negative step errors are proved by the `special_proofs::multiple_step_error_*` row below; for a positive step see the `round_to_multiple_general` row of the obligations table | Kani 0.68.0 / CBMC 6.11.0 |
+| `route_proofs::narrow_64_to_32`, `route_proofs::narrow_128_to_32`, `route_proofs::narrow_128_to_64` | every finite canonical encoding of the wider width; `try_from` and the directed narrowing method with both directions | `types::narrow` is called once at the narrower width with the decoded value and the direction, none for `try_from`, within the asserted range. Its `Ok` value is encoded, computed by the independent encoder in the harness; `Err(Overflow)` gives `Err(Overflow)` without a direction and otherwise the docs/SPEC.md overflow result of the direction for the sign of the value; any other error is returned unchanged. No panic occurs. Every cover is satisfied: a negative overflow with a direction and a negative zero. | `types::narrow`, as described above | the result of `types::narrow`, covered by its Verus row including the precondition check at its call to `fit` | Kani 0.68.0 / CBMC 6.11.0 |
+
+The harnesses in this fourth table replace the finite arithmetic that their
+inputs must not reach with stubs whose body is `kani::assert(false)`, so a run
+that reaches a stub fails. The public code before the stubs runs unchanged.
+
+| Harness | Domain | Property | Stub | Outside the proof | Tool |
+|---|---|---|---|---|---|
+| `muldiv_proofs::special_R_A_B` for every result width `R` and operand widths `A`, `B` in 32, 64 and 128 (27 harnesses) | every pair of encodings accepted by `from_bits` of widths `A` and `B` for which at least one is an infinity or NaN, and for division also every pair whose divisor is a finite zero; `mul`, `mul_rounded`, `div` and `div_rounded` with both directions | The result is `Ok` with the bits that the rules of docs/SPEC.md "Infinity and NaN", "Multiplication" and "Division" give. The harness computes these bits from its own reading of the operand bits, using the format parameters written out in `addsub_proofs`. A NaN operand gives a quiet NaN with the sign and payload of the first NaN operand, and a payload of at least `10^(P-1)` becomes zero. For multiplication, an infinity times a zero is `NAN`, and otherwise an infinite operand gives the infinity whose sign is the XOR of the operand signs. For division: two infinities give `NAN`; an infinity over a finite value gives the infinity with the XOR sign; a finite value over an infinity gives zero with the XOR sign at the least exponent; zero over zero gives `NAN`; a nonzero finite value over zero gives the infinity with the XOR sign. The kernel stubs are unreachable. Every cover is satisfied: two NaNs; a finite first operand with a NaN second; zero times infinity and infinity times a nonzero finite value; and infinity over infinity, a finite value over infinity, zero over zero and a nonzero finite value over zero. Infinity over a finite value and infinity times infinity have no cover. | `kernel::mul` and `kernel::div` are replaced by `kani::assert(false)` | inputs that reach a kernel: for multiplication two finite operands, and for division two finite operands with a nonzero divisor | Kani 0.68.0 / CBMC 6.11.0 |
+| `special_proofs::quantize_special_32`, `special_proofs::quantize_special_64`, `special_proofs::quantize_special_128` | every encoding accepted by `from_bits` of the named width that is an infinity or NaN, every `i32` target exponent and both directions | `quantize` returns `Ok` with the bits that docs/SPEC.md "Infinity and NaN" and "Quantize" give, computed by the harness from the operand bits: a NaN gives a quiet NaN with its sign and payload, and an infinity gives `NAN`. The stub is unreachable. Every cover is satisfied: a negative signaling NaN and negative infinity. | `kernel::quantize` is replaced by `kani::assert(false)` | finite operands | Kani 0.68.0 / CBMC 6.11.0 |
+| `special_proofs::multiple_special_32`, `special_proofs::multiple_special_64`, `special_proofs::multiple_special_128` | every pair of encodings accepted by `from_bits` of the named width of which at least one is an infinity or NaN, and both directions | `round_to_multiple` returns the result that docs/SPEC.md "Infinity and NaN" and "Rounding to a Multiple" give, computed by the harness from the operand bits, in this order: a NaN `x`, then a NaN step, gives a quiet NaN with that operand's sign and payload; a finite zero step of either sign gives `Err(DivisionByZero)`; a step with the sign bit set, −∞ included, gives `Err(InvalidInput)`; an infinite `x` with a finite step gives that infinity; and a +∞ step gives `NAN`. The stub is unreachable. Every cover is satisfied: two NaNs, a NaN step with an infinite `x`, an infinity with a zero step and with a nonzero negative finite step, a −∞ step, a kept negative infinity and a +∞ step with a finite `x`. | `kernel::round_to_multiple` is replaced by `kani::assert(false)` | two finite operands | Kani 0.68.0 / CBMC 6.11.0 |
+| `special_proofs::multiple_step_error_32`, `special_proofs::multiple_step_error_64`, `special_proofs::multiple_step_error_128` | every pair of finite canonical encodings of the named width whose step is zero or has the sign bit set, and both directions | `round_to_multiple` returns `Err(DivisionByZero)` for a zero step of either sign and `Err(InvalidInput)` for a nonzero negative step, as docs/SPEC.md "Rounding to a Multiple" gives. The zero and negative step checks in `kernel::round_to_multiple` run unchanged; the stubs after them are unreachable. Every cover is satisfied: a positive and a negative zero step and a nonzero negative step. | `kernel::strip_trailing_zeros_64`, `kernel::round_to_unit_multiple_64` and `kernel::round_to_multiple_general` are replaced by `kani::assert(false)` | finite `x` with a positive finite step | Kani 0.68.0 / CBMC 6.11.0 |
+| `special_proofs::narrow_special_64_to_32`, `special_proofs::narrow_special_128_to_32`, `special_proofs::narrow_special_128_to_64` | every encoding accepted by `from_bits` of the wider width that is an infinity or NaN; `try_from` and the directed narrowing method with both directions | The result is `Ok` with the bits that docs/SPEC.md "Infinity and NaN" and "Width Conversion" give, computed by the harness from the operand bits: an infinity of the same sign, and for a NaN a quiet NaN with its sign and its payload when the payload is below `10^(P-1)` of the narrower type, otherwise payload zero. The stub is unreachable. Every cover is satisfied: a dropped payload, a kept nonzero payload and negative infinity. | `types::narrow` is replaced by `kani::assert(false)` | finite values | Kani 0.68.0 / CBMC 6.11.0 |
+
+The harnesses in this fifth table run `kernel::mul` with a stub for
+`kernel::mul_general`. The stub asserts that both operands are in the
+Decimal128 range. Each harness uses one of the three result formats, completing
+the format precondition. The stub records its arguments and returns any
+in-range value of the result width or any error.
+
+| Harness | Domain | Property | Stub | Outside the proof | Tool |
+|---|---|---|---|---|---|
+| `kernel::proofs::mul_fast_path_32`, `kernel::proofs::mul_fast_path_64`, `kernel::proofs::mul_fast_path_128` | result width W32, W64 or W128, every pair of operands in the Decimal128 range, and all three modes | When `kernel::mul` returns directly, it returns `Ok` with the XOR of the operand signs, the sum of the exponents and the coefficient returned by the harness function `exact_product`, computed from the 64-bit limbs of the factors. The coefficient and exponent are within the bounds written out for the result width. Otherwise `mul` calls `mul_general` once within its precondition, with the operands in either order and the same direction, and returns its result unchanged. All four cover goals per width are satisfied: a fast-path result with swapped operands and one with `P` digits, and calls of `mul_general` with both coefficients below `2^64` and with both at least `2^64`. | `kernel::mul_general`, as described above | the result of `mul_general` and the mathematical correctness of the harness model `exact_product` | Kani 0.68.0 / CBMC 6.11.0 |
+
 ### Direct Verus proofs
 
 Verus specifications are attached to the Rust code with `#[cfg_attr(verus_keep_ghost, ...)]`
-attributes. The lemmas they use live in `src/verus_model.rs`, and the trusted specifications
-of standard-library methods live in `src/verus_std.rs`; both modules are compiled only under
+attributes. The lemmas they use live in `src/verus_model.rs`, the addition and subtraction
+goal clauses and their proof live in `src/verus_goal.rs`, and the trusted specifications
+of standard-library methods live in `src/verus_std.rs`; these modules are compiled only under
 Verus. A normal build does not set `verus_keep_ghost`, so it compiles none of these
 annotations, and the crate keeps `forbid(unsafe_code)` there. Under Verus that lint is
 relaxed because the trusted specifications are written as `assume_specification`, which the
@@ -977,9 +1062,12 @@ macro in `src/layout.rs`, which passes them through `verus!` under the verificat
 emits them unchanged otherwise, because Verus reads trait associated constants only inside
 `verus!`.
 
-Every item below was verified with Verus 0.2026.10.18.7d82994 (bundled Rust 1.99.1 and Z3
-4.16.0) on aarch64 macOS; the rows from `div_rem_pow10` on were also verified on x86_64
-Linux. Each row is a direct proof of the Rust code over the stated domain, relative to the trusted assumptions listed after the table. Each
+`verification/verus-suite.sh` verified 499 items in 291 crate functions, with
+seven trusted standard-library specifications, on aarch64 macOS using Verus
+0.2026.10.18.7d82994 (bundled Rust 1.99.1 and Z3 4.16.0).
+The existing utility rows starting at `div_rem_pow10` were also verified on
+x86_64 Linux in an earlier run. Each row is a direct proof of the Rust code
+over the stated domain, relative to the trusted assumptions listed after the table. Each
 specification is stated over mathematical integers; apart from the
 specifications of the table constants and of the builders that fill them, no
 specification calls an implementation function or reads a table. Every function is also proved free of arithmetic
@@ -1027,18 +1115,26 @@ callers it is unproven. The obligations table below lists this as an open obliga
 | `kernel::is_largest_finite` | `W` is one of the three formats | True exactly when `q=qmax` and `c=10^P-1`. |
 | `kernel::exceeds_max` | `W` is one of the three formats; `c<=10^P-1` | True exactly when `q=qmax` and either `c=10^P-1`, or `d<=38` and `t>(10^P-1-c)*10^d`. |
 | `kernel::fit` | `W` is one of the three formats; `c<2^127`; every `i64` exponent `q` and preference, with `pref<=q` when `c>0`; `c>=10^(P-1)` when sticky; no direction and both directions | `Ok(r)` has the input sign. With no direction, `r=X`. With a direction, `r` is the least value `>=X` when the direction rounds the magnitude up (toward positive for a positive input, toward negative for a negative one), and otherwise the greatest value `<=X`, among all values with a coefficient below `10^P` and an exponent at least `qmin`. When `r=X`, its exponent is the one in its cohort closest to `clamp(pref, qmin, qmax)`; otherwise it is the least possible exponent. `Err(Overflow)` only when `X>=10^P*10^qmax` for a direction that rounds the magnitude down, and otherwise only when `X>(10^P-1)*10^qmax`. `Err(Inexact)` only with no direction, `X<=(10^P-1)*10^qmax`, and no in-range value equal to `X`. No other error is returned. |
+| `kernel::clamped_magnitudes_32` | both coefficients below `10^7`, both exponents in `-101..=90`, every sign | Clamping the exponent difference to `[-7,7]` returns u64 magnitudes below `10^14`, preserves their zero classifications and preserves the order and equality of the exact magnitudes at the smaller original exponent. |
 | `kernel::clamped_magnitudes_64` | both coefficients below `10^16`, both exponents in `-398..=369`, every sign | Clamping the exponent difference to `[-16,16]` and widening the u64 factors before multiplication returns magnitudes below `10^32`, preserves their zero classifications and preserves the order and equality of the exact magnitudes at the smaller original exponent. |
 | `kernel::eq_64`, `kernel::cmp_64` | the same full finite W64 domain, including narrower operands | With `m=min(a.exp,b.exp)`, equality is true exactly when the mathematical integers `sign(a)*a.coeff*10^(a.exp-m)` and `sign(b)*b.coeff*10^(b.exp-m)` are equal, and ordering is their integer order. Both zero signs are equal. |
 | `kernel::cmp_128` | both coefficients below `10^34`, both exponents in `-6176..=6111`, every sign, including narrower operands compared at W128 | Its result is the order of the exact signed integers at `m=min(a.exp,b.exp)`, over the whole finite canonical W128 domain, including signed zeros. Gaps of magnitude at most four align signed i128 coefficients with one exact product below `10^38`, including all signs and zeros. Larger gaps delegate to `cmp_wide_gap_128`. |
 | `kernel::cmp_wide_gap_128` | both coefficients below `10^34`, both exponents in `-6176..=6111`, every sign and exponent gap, including signed zeros | Its result is the exact signed integer order at `m=min(a.exp,b.exp)`. Effective signs and zeros decide first. Nonzero same-sign operands use adjusted exponents; when these agree, the single exact magnitude alignment product is below `10^34`. |
+| `kernel::eq`, `kernel::cmp` | `W` is one of the three formats; both operands in the range of `W` (`c<10^P`, `qmin<=q<=qmax`), every sign | These generic entry points serve every width. Equality is true exactly when the exact signed integers at `m=min(a.exp,b.exp)` are equal, and ordering is their integer order. Both zero signs are equal. The P=7 proof covers equal exponents, clamped equality through `clamped_magnitudes_32` and inline clamped i64 ordering with products below `10^14`. The P=16 proof covers the calls to `eq_64` and `cmp_64`. The P=34 proof covers equality alignment for gaps of magnitude at most four with one product below `10^38`, the call to `eq_general` for larger gaps and the call to `cmp_128` for ordering. |
+| `kernel::quantize` | `W` is one of the three formats, from the `InRange` invariant; every value in the range of `W`, every `i32` target exponent `q`, both directions | A target outside `qmin..=qmax` gives `InvalidInput`. Otherwise let `x` be the magnitude of the value and `n` the integer that `x/10^q` rounds to, up when the direction is toward positive and the value is positive or toward negative and the value is negative, and down otherwise. The result is `Ok` with the value's sign, coefficient `n` and exponent `q` when `n<10^P`, and `InvalidInput` when `n>=10^P`. The specification `verus_model::quantized` states this with integer inequalities and does not use the `rounded` contract. A result rounded to zero keeps the operand's sign. |
+| `kernel::eq_general` | both coefficients below `10^34`, both exponents in `-6176..=6111` and different, every sign | The result is the equality of the exact signed integers at `m`. Zero coefficients compare by coefficient, nonzero values of different signs are unequal, gaps up to 33 use one checked product, and larger gaps are unequal because the scaled nonzero coefficient is at least `10^34`. The contract requires different exponents because with equal exponents the function returns false for every nonzero pair. Verus checks that its only caller, `eq`, calls it for gaps of magnitude greater than four. |
+| `types::narrow` | `W` is one of the three formats; `c<2^127`, which contains every decoded coefficient; every `i32` exponent and either sign; all three modes | It calls `fit` without sticky and with the value's own exponent as preference, and Verus checks the `fit` precondition at that call. The result satisfies the contract of the `fit` row for `X=c*10^q` and preference `q` (`verus_model::narrowed`). |
 | `kernel::add_sub` | `W` is one of the three formats; both operands in the Decimal128 range (`c<10^34`, `-6176<=q<=6111`), which contains every finite canonical operand of every width; addition and subtraction; no direction and both directions | `None` leaves the input to the complete general kernel. Let `S` be the exact sum or difference as an integer at the smaller operand exponent `F`. A `Some` result has the properties of the `fit` row for `X=\|S\|*10^F` and preference `F`, with the sign of `S`; an exact zero `S` is negative for two negative effective signs, positive for two positive ones, and otherwise negative exactly toward negative (IEEE 754-2019 6.3). |
 | `kernel::add_sub_general` | `W` is one of the three formats; both operands in the Decimal128 range (`c<10^34`, `-6176<=q<=6111`), which contains every finite canonical operand of every width; addition and subtraction; no direction and both directions | Let `S` be the exact sum or difference as an integer at the smaller operand exponent `F`. The result has the properties of the `fit` row for `X=\|S\|*10^F` and preference `F`, with the sign of `S`; an exact zero `S` is negative for two negative effective signs, positive for two positive ones, and otherwise negative exactly toward negative (IEEE 754-2019 6.3). |
+| `kernel::mul_general` | `W` is one of the three formats; both operands in the Decimal128 range (`c<10^34`, `-6176<=q<=6111`), which contains every finite canonical operand of every width; no direction and both directions | The result has the properties of the `fit` row for `X=a*b*10^(qa+qb)` and preference `qa+qb`, with the sign `sa XOR sb` for every input, including zero products. Verus checks the `div_rem_pow10`, `digits`, `pow10` and `fit` preconditions at their calls. |
+| `kernel::div` | `W` is one of the three formats; both operands in the Decimal128 range; no direction and both directions | A zero divisor gives `InvalidInput` for a zero dividend and `DivisionByZero` otherwise. For a nonzero divisor the result has the properties of the `fit` row for the exact quotient `X=(a/b)*10^(qa-qb)` and preference `qa-qb`, with the sign `sa XOR sb`. The specification `verus_model::quotient_rounded` requires some `m*10^f` that satisfies the `rounded` contract of the `fit` row. Every value with a nonnegative coefficient below `10^P` and an exponent at least `qmin` has the same comparison with `m*10^f` as with `X` (`verus_model::quotient_side`). That contract depends on its value only through those comparisons (`lemma_rounded_transfer`), and `lemma_quotient_rounded_integer` proves that the new specification equals `rounded` when the divisor is one. Verus checks the bounds for the full scale `k` and the quotient at the actual scale `used`, as well as the preconditions of `div_rem_scaled`, `strip_trailing_zeros` and `fit`. The working exponent starts at `pref-used`. Exact quotients are stripped only for `used>0`. With `e` the resulting working exponent, `lemma_div_finish` transfers the result at the `fit` preference `min(pref,e)` to the quotient contract at `pref`. |
 | `narrow::aligned` | effective operand signs, `c<10^16`, exponents in `-398..=369`, either exact-zero sign | `Some` exactly when the exponent distance is at most 18 and the high-exponent coefficient is below `10^(18-distance)`. Its coefficient is the absolute exact signed sum at the smaller exponent, below `10^18+10^16`; its sign follows the sum and supplied exact-zero sign, and sticky is false. |
 | `narrow::compressed` | W32/W64 results; nonzero coefficients below `10^16`; `-398<=qb<=qa<=369`; preference `qb`; exact-zero sign selected from both effective signs and direction | Trailing-zero removal capped at the gap preserves the exact sum and original preference. A successful retry or compression has the complete general-addition contract. Compression has gap at least two after scaling, positive remainder, exact borrow, coefficient below `2^63` and at least `10^(P-1)`, and a same-side relation that preserves the one-rounding fit result. Decline requires the high coefficient to be at least `10^P`, or the low coefficient still to be at least `10^P` after its trailing zeros are removed up to the gap. |
 | `narrow::fit` | W32/W64 results; `c<2^63`; exponent and preference in `-398..=369`; `pref<=q` for nonzero `c`; sticky implies `c>=10^(P-1)`; all three modes | The full `kernel::fit` contract above, including sign, single directed rounding, preferred/least exponent, carry, underflow, overflow and exact error classification. The uncapped 64-bit quotient/remainder is connected to the existing fit lemmas by `lemma_narrow_fit_split`. |
 | `narrow::add_sub_general` | W32/W64 results; both operands in the Decimal64 range (`c<10^16`, `-398<=q<=369`), containing all canonical Decimal32/Decimal64 pairs; either subtract flag; all three modes | The full `kernel::add_sub_general` contract above, plus agreement in every value field or error kind with every result satisfying that contract. This includes exact coefficient conversion, exact-zero sign, original preference and passing the original operands, subtract flag and direction to wide general when compression declines. |
 | `verus_model::lemma_narrow_rounded_unique`, `lemma_narrow_rounded_deterministic` | any two results satisfying `rounded` for the same format, sign, integer magnitude, exponent, preference and direction | Their successful results have identical sign, coefficient and exponent; their errors have the same kind. The proof includes cohort uniqueness and exclusion of success/error and different-error pairs. |
-| `kernel::div_rem_scaled` | `a<10^34`, `0<b<10^34`, every `u32 k` with `a*10^k<b*10^35` | It returns `(q, r)` with `q=floor(a*10^k/b)` and `r=(a*10^k) mod b`, by long division in chunks of at most `38-digits(b)` digits. |
+| `verus_goal::lemma_rounded_meets_goal` | `W` is one of the three formats; every pair of operand fields, subtract flag and direction; every result satisfying the `rounded` expression that the postconditions of `kernel::add_sub` (for a `Some` result), `kernel::add_sub_general` and `narrow::add_sub_general` state for these arguments | The result satisfies `verus_goal::add_sub_goal`, the goal clauses for finite operands with an overflow reported as `Err(Overflow)`. Let `S` be the exact sum or difference as an integer at the smaller operand exponent `Q`, `X=\|S\|*10^Q`, and `MAX=(10^P-1)*10^qmax`. The result sign is that of a nonzero `S`, and for `S=0` it follows the exact-zero rule of the `kernel::zero_sign` row. With no direction: `Err(Overflow)` exactly when `X>MAX`; otherwise, when a value with a coefficient below `10^P` and an exponent in `qmin..=qmax` equals `X`, `Ok` with that value, the result sign and, among the value's representations, the exponent nearest to `Q`; otherwise `Err(Inexact)`. With a direction: let `r` be `X` rounded among the values with a coefficient below `10^P` and an exponent at least `qmin`, up in magnitude when the direction is toward positive and the result sign is positive or the direction is toward negative and the result sign is negative, and down otherwise. `Err(Overflow)` exactly when `r>MAX`, stated as no such value lying in `X..=MAX` when rounding up and some such value above `MAX` being at most `X` when rounding down; otherwise `Ok` with value `r`, the result sign, and the exponent nearest to `Q` when `r=X` and the least exponent of `r` otherwise. The goal definitions do not use `verus_model`; the lemma proves their value comparison equal to `verus_model::scaled_le`. That the lemma's precondition is the same expression as each kernel postcondition is read from the source, not machine-checked. |
+| `kernel::div_rem_scaled` | `a<10^34`, `0<b<10^34`, every `u32 k` with `a*10^k<b*10^35` | It returns `(q, r, used)` with `used<=k`, `q=floor(a*10^used/b)` and `r=(a*10^used) mod b`; `used<k` implies `r=0`. Long division stops when exact, in chunks of at most `38-digits(b)` digits. |
 | `kernel::div_rem_pow10` | every `x<2^127` and every `u32 k` | It returns `(q, r)` with `x=q*10^k+r` and `r<10^k`. This covers the identity branch `k=0`, the quotient-zero branch `k>=39` and every reciprocal branch `1<=k<=38`. |
 | `kernel::div_rem_pow10_64` | every `x<2^63` and every `u32 k` | The same property, with the quotient-zero branch `k>=20` and the reciprocal branches `1<=k<=19`. |
 | `kernel::digits`, `kernel::digits_64` | every `u128` or `u64` | The result `n` is the decimal length: `x<10^n`, and `10^(n-1)<=x` when `n>0`; zero has length 0. The result is at most 39, respectively 20. |
@@ -1065,8 +1161,8 @@ verification/verus-suite.sh
 The setup script supports x86_64 Linux and aarch64 macOS. It downloads the pinned Verus
 release, checks its SHA-256 digest, installs it under `target/verus/<version>/` in the
 repository, installs the Rust toolchain that this Verus release requires, and checks the
-reported version. The suite script needs Python 3 and uses only that installed binary, which
-it runs twice from the repository root:
+reported version. The suite script needs Python 3 and uses only that installed binary. When
+its inputs have changed since the last pass, it runs the binary twice from the repository root:
 
 ```sh
 verus src/lib.rs --crate-type=lib --crate-name bidecimal --edition 2024 --num-threads 2 --output-json --log-dir <temporary directory> --log vir-simple
@@ -1093,7 +1189,11 @@ depend on how the source is written:
   compiler's abort line, and the run may report nothing else.
 
 The script exits with a nonzero status if the Verus version differs or any of these checks
-fails.
+fails. After a pass it records one SHA-256 digest of its inputs under `target/verus-suite/`: the
+source files that Verus compiles, taken from the compiler's dependency list, the installed Verus
+release, the `VERUS_*` environment variables, `verification/verus-suite.sh` and
+`verification/verus_check.py`. While that digest is unchanged, it prints the recorded result
+without verifying again. A failure is never recorded.
 
 Trusted assumptions. These are not proved and are not counted as verified.
 
@@ -1128,13 +1228,12 @@ Other trusted assumptions:
   solver and the Rust compiler. A normal build compiles the same source without the
   annotations; the proof does not cover the generated machine code.
 
-Not covered by Verus: the remaining `kernel` helpers, including `mul`,
-`div`, `quantize` and the multiple rounding paths; P=7 equality/ordering,
-P=34 equality and the Kani-only `cmp_mag`/`cmp_general` reference; the parsers
-and formatter; and the public types' methods and conversions, including the
-binary floating-point conversions, both trailing-zero value methods and the
-widening `From` implementations. Their
-evidence is listed elsewhere here.
+The remaining Verus obligations include `kernel::mul` and the rounding
+kernels for multiples, the Kani-only `cmp_mag`/`cmp_general` reference, the
+parsers and formatter, and the public types' methods and conversions. The
+latter include the binary floating-point conversions, both trailing-zero
+value methods and the widening `From` implementations. The Kani harnesses
+and source arguments describe the evidence for these paths.
 
 ### Obligations without a direct machine proof
 
@@ -1146,22 +1245,19 @@ retained evidence is not a substitute for a proof.
 | Family and exact required domain | What is unproven and why it is hard | Retained evidence |
 |---|---|---|
 | `to_f64`, `to_f32`, `from_f64`, `from_f32`: every canonical decimal value and every source binary bit pattern for all three widths | No direct machine proof covers exact expansion, buffer and limb bounds, one-rounding selection, carry, fitting, trim composition, core parser behavior, or signed-special mapping. Existing helper proofs do not prove these callers, and core source inspection is not a proof of every parser input. | [Binary floating-point conversion](#binary-floating-point-conversion): manual full-domain arguments, enumerated numerical premises and fixed-version source arguments; completed independent-reference, property, gate and stated exhaustive runs. No direct conversion machine proof is claimed. |
-| Composition of native general addition/subtraction with public dispatch: every canonical operand pair and result width, specials and all three modes | The native finite computation itself is proved above. Its public callers still must establish finite canonical inputs and select the appropriate format; the compile-time assertions prove the eight-width selection, but not runtime extraction, special handling, encoding or public overflow mapping. The public type methods and the common general-kernel selector are not verified by Verus. | The sealed operand implementations and selection assertions, canonical-storage proofs, `addsub_all_27_coefficient_gap_sign_classes`, general exact/compression boundary tests and independent BigInt differentials. These do not constitute dedicated coverage of every narrow-only boundary; see the explicit coverage limitation below. |
-| Special-value dispatch and results: all canonical operands, width combinations, modes, quantize targets, multiple steps and parsing/formatting inputs | Public class dispatch, NaN selection/quieting/payload fitting, invalid-operation results, zero-divisor results, directed overflow mapping, total comparison and OrderedDecimal key semantics have no full-domain direct proof. Kani covers special storage, constants and widening/narrowing back only; the finite Verus proofs assume their finite preconditions. | The Infinity and NaN source argument, every test in `src/special_tests.rs`, special branches of the four Decimal32 exhaustive tests, and the independent finite differentials. |
-| Caller preconditions of the representation rows: every call from production code that Verus does not verify of `InRange::checked`, `InRange::unchecked`, `unpack_canonical_128`, `canonical`, `is_largest_finite` and `exceeds_max` | Unproven: `checked`, `unchecked`, `is_largest_finite` and `exceeds_max` need `W` to be one of the three formats; `unchecked` also needs the value in range; `unpack_canonical_128` needs a finite canonical encoding; `canonical` needs `c<2^127` and `q<=2^31-39`; `exceeds_max` needs `c<=10^P-1`. The callers (the public types' constants and methods, including both trailing-zero value methods, `mul`, `quantize`, the multiple rounding paths and the parsers `parse_32`, `parse_64`, `parse_chunks` and `parse_general`) are not verified. | `Width` is sealed and implemented only by the three formats; finite storage comes from validated finite bits or `encode`; special storage is classified before finite extraction; the value-range argument recorded at each caller; the Kani harnesses and tests that exercise those callers. |
-| Caller preconditions of the Verus-proved helpers: every call from production code that Verus does not verify of `div_rem_pow10`, `div_rem_pow10_64`, `div_rem_scaled`, `strip_trailing_zeros`, `strip_trailing_zeros_64`, `scaled_rem`, `scaled_is_multiple`, `fit`, `add_sub`, `add_sub_general`, `pow10`, `pow10_64`, the `narrow` entry point and the W64/W128 comparison entry points | Unproven: each caller must establish the helper's precondition (`requires`), and the Verus proofs above assume it; for `fit` this is the format, `c<2^127`, `pref<=q` for nonzero `c` and `c>=10^(P-1)` when sticky; for `add_sub` and `add_sub_general` it is the format and both operands in the Decimal128 range; for the `narrow` entry point it is a W32/W64 result and both operands in the Decimal64 range; for W64/W128 comparison it is both operands in the corresponding range, established by unverified public dispatch and decoding; for `div_rem_scaled` it is `a<10^34`, `0<b<10^34` and `a*10^k<b*10^35`; for `pow10` and `pow10_64` it is `k<39` and `k<20`. The hard point is that the callers (the public types' addition, subtraction and trailing-zero value methods, `mul_general`, `div`, `quantize`, `round_to_multiple`, `round_to_unit_multiple_64`, `round_to_multiple_general`, `parse_general`, width conversion, `eq`, `eq_general`, `cmp`, `clamped_magnitudes_32`, the binary floating-point conversions, the serde small-text lane, the PostgreSQL NUMERIC codec, and the constant definitions and assertions that pass fixed arguments) are not verified. | The value-range argument recorded at each caller (the `clippy::arithmetic_side_effects` reason; in the PostgreSQL NUMERIC codec and the serde small-text lane, the `rem_euclid`, `clamp` or `k<20` bound right before each power-table call; in the constant definitions and assertions, the fixed argument itself), the Kani harnesses and tests that exercise those callers, and the caller arguments below. |
-| `eq`/`cmp`: finite canonical operands, `P=max(source precisions)`, coefficients below `10^P`; every gap for P=7, and equality for P=34 | Numeric correctness of the P=7 equality/ordering and the P=34 equality path. P=7 agreement with `cmp_general` is proved over every gap, and P=34 equality agreement at gap 0; the Kani-only reference's numeric correctness has no direct proof. P=16 equality/ordering and P=34 ordering are proved over their whole finite domains by Verus. | The comparison argument below, `comparison_alignment_boundaries_all_width_pairs`, and `comparison_extreme_exponents_all_width_pairs`. |
+| Composition of native general addition/subtraction with public dispatch: every canonical operand pair and result width, specials and all three modes | The parts are proved separately: `addsub_proofs::special_*` prove the results with an infinity or NaN operand; `addsub_proofs::route_*` prove extraction, the kernel preconditions at every call, encoding and the public overflow mapping for the sign `sum_is_negative` returns, with the kernels stubbed; and `verus_goal::lemma_rounded_meets_goal` proves that every result the kernel contracts allow meets the goal clauses. `types::proofs::sum_is_negative_gives_the_sign_of_a_nonzero_sum` proves that `sum_is_negative` returns the sign of the exact nonzero sum or difference for every ordering its `kernel::cmp` stub returns, and Verus proves that `cmp_128` returns the exact order. Unproven, as arguments: that the generic W128 comparison entry point calls `cmp_128` directly; that `sum_is_negative` is called only after a kernel `Err(Overflow)`, which by the kernel contracts implies a nonzero exact sum or difference, so the zero sum outside its contract does not arise; and the joining of the Kani and Verus results: the stubs assert exactly the Verus preconditions of the functions they replace and may return every result that those contracts allow. | The sealed operand implementations and selection assertions, canonical-storage proofs, `addsub_all_27_coefficient_gap_sign_classes`, general exact/compression boundary tests and independent BigInt differentials. These do not constitute dedicated coverage of every narrow-only boundary; see the explicit coverage limitation below. |
+| Special-value dispatch and results: all canonical operands, width combinations, modes, quantize targets, multiple steps and parsing/formatting inputs | Addition and subtraction are proved by `addsub_proofs::special_*` above for every canonical operand pair with an infinity or NaN, and `addsub_proofs::route_*` cover the finite pairs. Multiplication and division are proved by `muldiv_proofs::special_*` above for every canonical operand pair with an infinity or NaN and, for division, every pair with a finite zero divisor, every width combination and mode, and `muldiv_proofs::route_*` prove that the other finite pairs reach the kernels. Quantize, rounding to a multiple, including its zero and negative step errors, and narrowing width conversion are proved by `special_proofs::*` above for every canonical special operand, target exponent, step and mode, and `route_proofs::*` prove that the finite operands reach `kernel::quantize`, `kernel::round_to_multiple` and `types::narrow`. For the other operations, public class dispatch, NaN selection/quieting/payload fitting, invalid-operation results, directed overflow mapping, total comparison and OrderedDecimal key semantics have no full-domain direct proof. Kani also covers special storage, constants and widening/narrowing back; the finite Verus proofs assume their finite preconditions. | The Infinity and NaN source argument, every test in `src/special_tests.rs`, special branches of the four Decimal32 exhaustive tests, and the independent finite differentials. |
+| Caller preconditions of the representation rows: every call from production code that Verus does not verify of `InRange::checked`, `InRange::unchecked`, `unpack_canonical_128`, `canonical`, `is_largest_finite` and `exceeds_max` | Unproven: `checked`, `unchecked`, `is_largest_finite` and `exceeds_max` need `W` to be one of the three formats; `unchecked` also needs the value in range; `unpack_canonical_128` needs a finite canonical encoding; `canonical` needs `c<2^127` and `q<=2^31-39`; `exceeds_max` needs `c<=10^P-1`. The callers (the public types' constants and methods, including both trailing-zero value methods, `mul`, the multiple rounding paths and the parsers `parse_32`, `parse_64`, `parse_chunks` and `parse_general`) are not verified. At the `unchecked` calls in the public `quantize` and `round_to_multiple` methods, `route_proofs::quantize_*` and `route_proofs::multiple_*` prove that finite operands are in range, and `special_proofs::quantize_special_*` and `special_proofs::multiple_special_*` prove that an infinite or NaN operand, for `round_to_multiple` a pair with one, never reaches the kernel call that takes these values. | `Width` is sealed and implemented only by the three formats; finite storage comes from validated finite bits or `encode`; special storage is classified before finite extraction; the value-range argument recorded at each caller; the Kani harnesses and tests that exercise those callers. |
+| Caller preconditions of the Verus-proved helpers: calls from production code outside Verus | The proofs assume their `requires` clauses. For `fit`, these are the format, `c<2^127`, `pref<=q` for nonzero `c` and `c>=10^(P-1)` when sticky. The public comparison paths establish the format and operand ranges required by `kernel::eq` and `kernel::cmp` by decoding and dispatch. Kani checks these conditions for the W128 call from `sum_is_negative`. It also checks the Decimal128 operand bounds for public calls to `kernel::div` and `types::narrow`, and at the call to `mul_general` from `mul`. These bounds imply `c<2^127` for `types::narrow`. The harnesses instantiate the known result formats. `addsub_proofs::route_*` check the kernel preconditions at the public addition and subtraction calls, including the Decimal64 operand bounds and W32/W64 result width for `narrow::add_sub_general`. Other calls remain outside the machine proofs, including those from the public trailing-zero methods, rounding paths for multiples, parsers, binary floating-point conversions, the serde small-text lane, the PostgreSQL NUMERIC codec, and constant definitions and assertions. For example, `pow10` and `pow10_64` require `k<39` and `k<20`. | The value-range argument recorded at each caller (the `clippy::arithmetic_side_effects` reason; in the PostgreSQL NUMERIC codec and the serde small-text lane, the `rem_euclid`, `clamp` or `k<20` bound right before each power-table call; in the constant definitions and assertions, the fixed argument itself), the Kani harnesses and tests that exercise those callers, and the caller arguments below. |
+| Public equality and ordering: canonical operands of each width pair | Verus proves finite numeric equality and ordering in `kernel::eq` and `kernel::cmp`. Public decoding and comparison dispatch, including the identical-bit and special-value branches and the use by `OrderedDecimal`, remain outside that proof. | The comparison argument below, `comparison_alignment_boundaries_all_width_pairs`, and `comparison_extreme_exponents_all_width_pairs`. |
 | `cmp_general`: finite canonical operands of every width; Kani reference only | Its numeric correctness remains unproved on every domain. It is not compiled into the production library or called by production ordering. P=7 and gap-zero P=34 agreement with this reference do not by themselves establish numeric correctness. | The ordered-exponent digit guard argument below and the comparison tests. |
 | `parse_64`: all accepted and rejected input bytes reaching its 8..17-byte significand paths, both signs and every direction | The complete two-word parser for significands of 9 or more bytes, results produced by the fallback parsers, and non-ASCII input. Only the fast-path results for ASCII strings of length 8 are proved, in the stubbed table above. The hard point is the combined lane conversion and wide coefficient accumulation; a proof of `parse_eight` alone is insufficient. | The SWAR and bounded-scan arguments below, `parse_short_significands_match_independent_reference`, `parse_short_significands_match_general_parser`, and `parse_invalid_bytes_at_each_chunk_position`. |
 | `parse_32`, `parse_chunks` and `parse_general`: all accepted and rejected input strings that reach each parser, both signs and every direction | Every result of `parse_chunks` and `parse_general`, which also receive every input that the fast paths of `parse_32` and `parse_64` pass on, and non-ASCII input. Only the `parse_32` fast-path results for ASCII strings of length 0 to 9 are proved, in the stubbed table above. | The parsing arguments below, `parse_grammar_shapes_and_rejected_classes`, `parse_coefficient_exponent_sign_and_range_classes`, `parse_unbounded_digits_saturation_and_scale_clamps`, `parse_long_nonzero_significands_in_range`, the grammar fuzzers and `decimal32_exhaustive_format_parse_round_trip`. |
-| `mul` fast path: all finite canonical operand width pairs, each result width and every direction | The operand swap, the exact product from two `u64` carrying multiplications, and the `high=0` and range checks that choose between returning that product and calling `mul_general`. | The exact-product argument below, `mul_exact_product_capacity_widening_and_exponent_boundaries`, `mul_all_width_pairs_coefficient_exponent_sign_classes`, and independent BigInt products. |
-| `mul_general`: all finite canonical operand width pairs, each result width and every direction | Full limb-product reconstruction and its connection to sticky reduction and `fit`. The hard points are symbolic wide multiplication and the following division. | The exact-product argument below, `mul_limb_boundaries_operand_order_and_every_reachable_shift`, `mul_all_width_pairs_coefficient_exponent_sign_classes`, and independent BigInt products. |
-| `div`: all finite canonical operand width pairs, each result width and every direction | The scale `k`, the quotient bounds `10^(P-1)<=Q<10^35` that establish the preconditions of `div_rem_scaled` and `fit`, and the preferred exponent passed to `fit` after stripping. The scaled long division itself is proved by Verus above. The hard point is the digit-length argument over arbitrary coefficient pairs and the cohort argument for the preference. | The division argument below, `div_scale_paths_terminating_quotients_and_precision_carry`, `div_all_width_pairs_coefficient_exponent_sign_classes`, and independent BigInt fractions. |
-| `quantize`: finite canonical value of each width, every `i32` target exponent and both directions | The target range check, the digit guard and the product when scaling up, the increment after the reciprocal division when scaling down, and the zero path. The division `div_rem_pow10` itself is proved by Verus above. | The quantize argument below, `quantize_all_width_coefficient_exponent_target_sign_classes`, `quantize_zero_all_targets_invalid_targets_and_precision_edges`, `quantize_decimal32_exhaustive_reference`, and the BigInt quantize differentials. |
+| Composition of multiplication, division, quantize and narrowing with public dispatch | The public Kani route harnesses check calls and result handling with stubs. For multiplication, `kernel::proofs::mul_fast_path_*` check that `mul` returns the modeled exact product in range at the preferred exponent or forwards the result of `mul_general` called within its precondition. `verus_model::lemma_exact_rounded` proves that an exact in-range value at the preference satisfies the same `rounded` contract as `mul_general`. That contract is symmetric in the operands. The limb arithmetic argument for `exact_product` and the connection between the Kani results and the Verus contracts for `mul_general`, `div`, `quantize` and `types::narrow` remain outside a combined machine proof. | The integer arguments below, the multiplication, division, quantize and narrowing boundary tests, and the independent BigInt differentials. |
 | `round_to_multiple_general`: finite canonical value and positive finite canonical step of the same width, both directions | General division and remainder, representability, and overflow classification, including agreement of the unit-step path with the general path and the use of the Verus-proved overflow helpers `is_largest_finite` and `exceeds_max`. The scaled remainder and divisibility helpers themselves are proved by Verus above. The hard point is symbolic wide division by an arbitrary step; a unit-step or selected-exponent proof does not cover arbitrary positive steps. | The multiple-rounding argument below, `multiple_coefficient_exponent_sign_and_step_cohort_classes`, boundary/error tests, and independent rational floor/ceiling followed by exact fitting. |
 | `display::fmt` (the finite branch of public formatting): every finite canonical value of each width, every width, fill, alignment and flag, and every writer | The digits, decimal point and zeros of the plain and stripped strings, the padding, and the propagation of every writer error. | The plain notation formatting argument below, `format_all_coefficient_exponent_sign_classes_and_extreme_lengths`, `format_flags_precision_ignored_and_debug_equals_display`, `format_writer_errors_propagate_on_direct_and_padded_paths`, the format/parse differentials and `decimal32_exhaustive_format_parse_round_trip`. |
 | `trim_fraction_zeros` and `strip_trailing_zeros`: every canonical value of each width | Public class dispatch, zero exponent selection, the fractional/exponent cap, the bounded removal loop, result encoding, and their composition have no direct machine proof. The division helpers are proved over the full coefficient domains, but that does not prove their unverified callers. | The bounded trailing-zero argument below, independent-reference boundary/cohort and seeded tests, signed-special tests, bitwise idempotence/composition, formatting/key/hash/serde checks, and the new Decimal32 exhaustive check. Recorded execution and its scope are distinguished above. |
-| Negation, `abs`, `copysign`, `is_sign_negative`, `is_sign_positive` of each public type, and `Hash` of `OrderedDecimal`: every canonical value of each width | That negation, `abs` and `copysign` change only the sign bit and the two sign tests read it, and that `Hash` gives equal values, including cohort members, both zero signs and values of different widths, the same hasher input. Parts are proved above: finite `class` fields by the public storage harnesses and finite `canonical` by Verus; their composition is not machine-checked. | The sign operations and canonical hashing arguments below, the sign checks in `decimal32_exhaustive_reference`, `decimal64_structured_splitmix64_reference`, `decimal128_structured_splitmix64_reference` and `all_exponents_signs_and_coefficient_boundaries`, `decimal128_construction_paths_store_small_form`, `cohort_hashes_cross_width_and_zero_signs`, and `ordered_decimal_hash_inputs_separate_keys_across_widths`. |
+| `Hash` of `OrderedDecimal`: every canonical value of each width | That `Hash` gives equal values, including cohort members, both zero signs and values of different widths, the same hasher input. The public storage harnesses prove the finite `class` fields and Verus proves finite `canonical`. Their composition remains outside a combined machine proof. | The canonical hashing argument below, `decimal128_construction_paths_store_small_form`, `cohort_hashes_cross_width_and_zero_signs`, and `ordered_decimal_hash_inputs_separate_keys_across_widths`. |
 
 A direct-code result in this document names the actual harness, its exact
 input domain and checked property, the pinned tool version, and the
@@ -1546,6 +1642,8 @@ grid step of every exponent `fit` can select, and one directed rounding at the
 selected exponent is the correctly rounded result. With `S=0` the value is the
 exact product, so exact mode returns it or the `Inexact`/`Overflow` error that
 `fit` assigns from the exact magnitude. Every power index is at most `34`.
+Verus proves `kernel::mul_general` over the domain stated above. The
+`mul_fast_path_*` Kani harnesses check the fast path with `mul_general` stubbed.
 
 Tests. `mul_exact_product_capacity_widening_and_exponent_boundaries` checks
 coefficients at and around `2^64`, at and around the `2^64` carry boundary of
@@ -1589,34 +1687,74 @@ In both cases `10^(P-1)<=Q<10^35<2^127` and `a*10^k<b*10^35`, which with
 `a<10^34` and `0<b<10^34` is the precondition of `div_rem_scaled`.
 
 Scaled long division. `div_rem_scaled` starts from `q=floor(a/b)` and
-`r=a mod b` and appends `c<=38-db` digits per step, with `4<=38-db<=37`. Each
-step keeps `q*b+r=a*10^j` and `r<b`, where `j` counts the digits done:
+`r=a-q*b`. If both operands are at most `u64::MAX`, their casts are exact,
+the divisor stays nonzero, and native-width division gives the same quotient.
+For either width, Euclidean division gives `0<=q*b<=a` and
+`a-q*b=a mod b`, so the product and subtraction cannot overflow or underflow.
+The same argument replaces a separate remainder division at every step.
+
+If `r=0` or `k=0`, it returns `(q,r,0)` immediately. Otherwise it appends
+`c<=38-db` digits per step, with `4<=38-db<=37`. Each step keeps
+`q*b+r=a*10^j` and `r<b`, where `j` counts the digits done:
 `r*10^c<10^(db+38-db)=10^38<2^128`, and the new quotient is at most
-`floor(a*10^k/b)<10^35`. At `j=k`, Euclidean uniqueness gives `q=Q` and
-`r=R`. Verus proves this for every input in the domain of its row above.
+`floor(a*10^k/b)<10^35`. The loop also stops on `r=0`. At termination,
+`used=j<=k`, Euclidean uniqueness gives `q=floor(a*10^used/b)` and
+`r=(a*10^used) mod b`; if `r!=0`, then `used=k`. Verus proves these
+properties for every input in the domain of its row above.
 
-Exact quotient. When `R=0`, stripping receives `Q<2^127` and returns
-`Q=s*10^z` with `s` not a multiple of ten and `z<=38`, so `s*10^(pref-k+z)`
-is the exact quotient, and every exponent stays within `[-12354,12325]`.
-Since `s` has no trailing zero, `e=pref-k+z` is the greatest exponent of its
-cohort. If `pref>=e`, every cohort exponent is at most `min(e,qmax)`, which is
-at most `clamp(e,qmin,qmax)<=clamp(pref,qmin,qmax)`, so the closest exponent to
-either clamped preference is the greatest representable one. The kernel
-therefore passes `min(pref,e)` as the preference, which satisfies the `fit`
-precondition `pref<=e`, and `fit` returns the exact quotient at the exponent
-closest to `clamp(pref,qmin,qmax)`, or the `Inexact`/`Overflow` error that it
-assigns from the exact magnitude.
+Exact quotient. When `r=0`, `q*10^(pref-used)` is the exact quotient and
+`0<q<=Q<10^35<2^127`. There is no sticky lower bound on an exact coefficient.
+If `used=0`, this representation already has exponent `pref`. Passing it
+directly to `fit` with preference `pref` preserves the value and chooses the
+closest representable cohort exponent: any increase in exponent is forced
+by precision or the lower exponent bound; a higher-than-range preference
+can only be approached by decreasing the exponent subject to precision.
+Trailing zeros in `q` do not change this argument. When the exact quotient
+has no representation in the result format, because it needs more than `P`
+digits or an exponent below `qmin`, `fit` rounds that exact magnitude: it
+returns the directed result with a direction and `Inexact` without one.
+`Overflow` follows the rule of the `fit` row.
 
-Inexact quotient. When `R!=0`, the true magnitude lies strictly between
+Otherwise stripping receives `q<2^127` and returns `q=s*10^z` with `s` not a
+multiple of ten and `z<=38`, so `s*10^(pref-used+z)` is the exact quotient,
+and every exponent stays within `[-12354,12325]`. Since `s` has no trailing
+zero, `e=pref-used+z` is the greatest exponent of its cohort. If `pref>=e`,
+every cohort exponent is at most `min(e,qmax)`, which is at most
+`clamp(e,qmin,qmax)<=clamp(pref,qmin,qmax)`, so the closest exponent to either
+clamped preference is the greatest representable one. The kernel therefore
+passes `min(pref,e)` as the preference, which satisfies the `fit`
+precondition `pref<=e`. When the exact quotient is representable, `fit`
+returns it at the exponent closest to `clamp(pref,qmin,qmax)`. When it is not,
+`fit` rounds the exact magnitude as in the `used=0` case.
+
+Inexact quotient. When `r!=0`, `used=k`, `q=Q` and `r=R`, so the true magnitude lies strictly between
 `Q*10^(pref-k)` and `(Q+1)*10^(pref-k)`, which is the sticky premise of
 `fit`; `Q>=10^(P-1)` holds for every result precision. The preference
 `min(pref,pref-k)=pref-k` meets the `fit` precondition; an inexact result
 takes the least exponent regardless. One directed rounding at the selected
 exponent is therefore the correctly rounded quotient, and with no direction
 the result is `Inexact`, or `Overflow` when the exact magnitude exceeds the
-largest finite value.
+largest finite value. Verus proves `kernel::div` over the domain stated
+above, including the scale, the early-termination quotient bounds and the
+transfer from the working preference to the original preference.
 
-Tests. `div_scale_paths_terminating_quotients_and_precision_carry` checks
+Tests. `div_early_exact_and_native_width_boundaries` checks immediate exact
+quotients with and without trailing zeros, exact fractions requiring exponents
+below the preference, early termination after scaling, both sides of the
+`u64::MAX` cast boundary, and exact quotients and remainder neighbors at
+`10^(P-1)` and `10^P` for P = 7 and 16 and at `10^33`; the candidates at
+`10^34` exceed the coefficient range and are skipped. It crosses every admissible operand width pair, all
+result widths, modes, signs, and exponent transitions against BigInt fractions.
+`div_generated_cancelled_denominators_at_chunk_boundaries` adds reduced
+denominators whose factors of two or five terminate immediately before, at,
+or after chunk boundaries, together with neighboring nonterminating
+numerators. `div_generated_immediate_exact_precision_and_cohort_edges`
+adds exact integer quotients and remainder neighbors across precision,
+trailing-zero, and native-width boundaries. Both compare the complete result
+class, sign, coefficient and exponent, or exact error, with the independent
+BigInt fraction reference over every admissible width combination, all signs,
+all three modes, and exponent transitions.
+`div_scale_paths_terminating_quotients_and_precision_carry` checks
 divisors of every digit length 1..34, so every chunk limit 4..37, with
 one-digit dividends for the largest scale `P+33`, 34-digit dividends for
 `k=0` at precisions 7 and 16, powers of two through `2^112` and of five
@@ -1647,9 +1785,10 @@ increments magnitude only for positive ceiling or negative floor. Since
 `floor(c/10^k)<=floor((10^P-1)/10)`, the incremented quotient is strictly
 below `10^P`; a precision carry is impossible. The original sign, including
 zero, and checked exponent `q` establish the encoder premises directly.
-Digit and reciprocal proofs extend these branches to every input; the class
-tests enumerate precision headroom, exact/nonzero remainder, both increment
-choices, exponent ends, and all out-of-range target categories.
+Verus verifies `kernel::quantize` against `verus_model::quantized` over the
+domain stated above. The class tests enumerate precision headroom,
+exact/nonzero remainder, both increment choices, exponent ends, and all
+out-of-range target categories.
 
 ### Sign operations
 
@@ -1657,11 +1796,11 @@ Negation, `abs`, `copysign` and the sign tests use only the sign bit, the
 highest bit of the encoding in every format (IEEE 754-2019 3.5.2). Negation
 flips it, `abs` clears it, `copysign` replaces it with the sign bit of the
 other operand, and the sign tests read it. The combination field and trailing
-significand are copied unchanged; they alone determine finiteness, canonicity,
-coefficient and exponent. Every result is therefore the canonical finite
-encoding with the operand's coefficient and exponent and the new sign, zeros
-included, and a stored Decimal128 keeps the small coefficient form. No
-arithmetic is performed.
+significand are copied unchanged. Finite results retain their canonical
+coefficient and exponent, including zeros, and Decimal128 retains the small
+coefficient form. Infinities and NaNs also preserve their bits other than the
+sign. The `sign_operations_*` Kani harnesses check the returned bits and sign
+predicates for every encoding accepted by `from_bits` of each width.
 
 ### Rounding to a multiple
 
@@ -1826,6 +1965,13 @@ requires equal signs or `A==0`. This is equivalent to the signed comparison
 returning Equal. No same-width Decimal32 pair reaches a general comparison routine.
 Canonical storage validation establishes `a.c,b.c<10^7`; comparison accepts
 both finite coefficient forms.
+Verus verifies `clamped_magnitudes_32` and the P=7 branches of `kernel::eq`
+and `kernel::cmp` against the exact signed-integer specification.
+`lemma_comparison_scale_32`, `lemma_comparison_dominance_32` and
+`lemma_comparison_clamp_32` establish the scale and clamp bounds. The
+ordering branch matches the three `Ordering` variants to reverse the result
+after swapping operands. The W32 Kani harnesses independently check agreement with
+`cmp_general`.
 
 For `P=16`, equal exponents use direct coefficient equality with the same
 sign/zero predicate, or exactly signed i64 coefficients for ordering. For
@@ -1854,8 +2000,6 @@ The two retained dominance harnesses independently check those entry points
 on both clamped tails, including signs and zeros. The three aligned-numeric
 Kani partitions are subsumed by the whole-domain Verus proof and are no
 longer registered.
-The unrestricted W32 harnesses prove agreement with `cmp_general`, whose
-numeric correctness is not independently machine-proved.
 
 For `P=34`, `cmp_128` aligns signed i128 coefficients inline when
 `|qa-qb|<=4`. It applies both signs before multiplying only the coefficient
@@ -1919,7 +2063,11 @@ returns the exact product or detects that it exceeds `u128::MAX`, in which
 case it cannot equal a coefficient below `10^34`. For `|d|>=34`, the aligned
 nonzero coefficient is at least `10^34`, so equality is impossible.
 Thus this predicate is equivalent to ordering returning Equal on its entire
-domain, for every width combination, cohort and signed zero.
+domain, for every width combination, cohort and signed zero. Verus verifies
+the P=34 branch of `kernel::eq` and the different-exponent helper
+`eq_general`. `lemma_comparison_exact_signs` connects magnitude equality to
+signed values, and `lemma_comparison_far_128` establishes inequality for gaps
+of magnitude at least 34 after the zero case.
 
 For nonzero finite keys, remove every trailing decimal zero and add its count
 to the exponent. Coefficients below `10^16` use the 64-bit stripping routine;
@@ -2250,7 +2398,7 @@ not establish coverage of the new methods.
 | Multiplication | `mul_all_width_pairs_coefficient_exponent_sign_classes`: every pair of source coefficient representatives in each of the eight operand width pairs with at most one Decimal128 operand, and every third pair (offset by the first coefficient, so every representative of each side occurs) for two Decimal128 operands, exponent sums targeted at each result range, all four sign pairs, all three result widths and all three modes; `mul_decimal128_pair_every_coefficient_class_pair`: every pair of representatives for two Decimal128 operands with the same exponent sums, signs, result widths and modes; `mul_all_width_pairs_bigint_random`: 2,000 pairs per width pair, each into all result widths and modes; `mul_all_width_pairs_bigint_million`: 300,000 pairs per width pair, each into all three result widths and all three modes, with wall-time output |
 | Multiplication fast path | `mul_exact_product_capacity_widening_and_exponent_boundaries`: all nine width pairs in both operand orders, all result widths, signs and modes, zero and maximum coefficients, `10^34/a` neighbors for small factors, coefficients `2^64-1`, `2^64`, `2^64+1` and the low-limb carry boundary for each small factor, the `2^128` widening boundary, every result range end with the neighbor outside it (for Decimal128 also the neighbor inside it), and extreme exponent sums |
 | Multiplication general path and range | `mul_limb_boundaries_operand_order_and_every_reachable_shift`: limb values 0, 1, 9, `5*10^16`, `10^17-1` in both limbs of both operands, maximum coefficients, `2^64` neighbors, product digit counts 34..68 so every shift 0..33 and both `H=0` and `H>0`; `mul_max_coefficient_carry_overflow_underflow_and_cohorts`: product `10^35-1`, directed carry through `10^34`, maximum finite neighbors, exact and directed overflow, exact cohort shifts from sums above qmax, underflow and XOR signed zero, zero operands at extreme sums; `mul_source_exponent_classes_and_equal_sum_decompositions`: Cartesian source exponent classes, all sign pairs/modes and equal-sum decompositions |
-| Division | `div_all_width_pairs_coefficient_exponent_sign_classes`: for each of the nine operand width pairs, about 400 pairs of source coefficient representatives (offset by the first coefficient, so every representative of each side occurs), exponent differences at each operand range end, result range end, overflow, least full-precision and underflow transition and their neighbors, all four sign pairs, all three result widths and all three modes; `div_every_coefficient_class_pair`: every pair of representatives with the same exponent differences, signs, result widths and modes; `div_all_width_pairs_bigint_random`: 1,000 pairs from each of two exponent distributions (the full source range, and -40..40) per width pair, each into all result widths and modes; `div_all_width_pairs_bigint_million`: 150,000 pairs from each distribution per width pair, with wall-time output |
+| Division | `div_all_width_pairs_coefficient_exponent_sign_classes`: for each of the nine operand width pairs, about 400 pairs of source coefficient representatives (offset by the first coefficient, so every representative of each side occurs), exponent differences at each operand range end, result range end, overflow, least full-precision and underflow transition and their neighbors, all four sign pairs, all three result widths and all three modes; `div_every_coefficient_class_pair`: every pair of representatives with the same exponent differences, signs, result widths and modes; `div_all_width_pairs_bigint_random`: 1,000 pairs from each of two exponent distributions (the full source range, and -40..40) per width pair, each into all result widths and modes; `div_all_width_pairs_bigint_million`: 150,000 pairs from each distribution per width pair (2.7 million pairs and 24.3 million result/reference comparisons), with progress counts, an input checksum and wall-time output |
 | Division paths, zeros and range | `div_scale_paths_terminating_quotients_and_precision_carry`: divisors of every digit length 1..34 with their neighbors, powers of two and five, the largest scale, the `k=0` path and precision carry, into all result widths; `div_zero_operands_signs_and_exponent_clamps`: zero and nonzero dividends and divisors at each operand range end and around zero, all sign pairs, result widths and modes, NaN for zero/zero, XOR-signed infinity for nonzero/zero, and the zero quotient sign; `div_range_boundaries_overflow_underflow_and_cohorts`: dividends 1, 5, `10^(P-1)`, the maximum and its predecessor at each operand and result range end and its inner neighbor, over divisors 1, 2, 3, 9, 10, 11 at exponents -2..2, for exact and directed overflow, underflow and cohort clamps; `div_documented_examples`: the documented preferred exponents and directed results |
 | Quantize | `quantize_all_width_coefficient_exponent_target_sign_classes`: full coefficient/exponent/sign classes crossed with every target for Decimal32/64; Decimal128 full classes crossed with exponent classes and all local gaps through P+1, plus zero/unit/full-digit power/maximum coefficients at seven source exponents crossed with every target; `quantize_all_widths_bigint_random`: 2,000 per width; `quantize_all_widths_bigint_million`: 1,000,000 per width, both directions and wall time |
 | Quantize boundaries | `quantize_zero_all_targets_invalid_targets_and_precision_edges`: both signed zeros at every target, exact scale-up through and past precision, all-nines rounding increment, gaps 38/39, qmin-1/qmax+1/i32 extremes; `quantize_decimal32_exhaustive_reference`: all patterns and fifteen targets, both directions |
@@ -2399,7 +2547,7 @@ establish the result for all members of each following disjoint path class.
 | Multiplication general path: zero/nonzero; H=0/H>0; each sh=0..33; discarded zero/nonzero | Out-of-range preferences keep the small-product classes reachable. Euclidean decomposition preserves the exact product; the shift digit bounds and the sticky premise decide all tails with a single rounding | `mul_limb_boundaries_operand_order_and_every_reachable_shift`, `mul_all_width_pairs_coefficient_exponent_sign_classes` |
 | Multiplication: product precision reduction versus underflow; exact/inexact; carry/no carry; maximum finite neighbors | The shared fit proof applies to the bounded split product; overflow uses exact magnitude without a direction and unbounded-exponent rounding with a direction | `mul_max_coefficient_carry_overflow_underflow_and_cohorts`, `mul_all_width_pairs_coefficient_exponent_sign_classes` |
 | Division: zero/nonzero divisor and dividend; XOR sign; preferred exponent `qa-qb` | Public division returns NaN for zero over zero and XOR-signed infinity for every other finite zero divisor; a zero dividend with a nonzero divisor depends only on the sign pair and the clamped preference | `div_zero_operands_signs_and_exponent_clamps`, `div_all_width_pairs_coefficient_exponent_sign_classes` |
-| Division: `k>0`/`k=0`; each divisor digit length 1..34, hence each chunk limit 4..37; remainder zero/nonzero; stripped zero count below/at/above `k` | The digit-length bounds put every quotient of a class in `[10^(P-1),10^35)`; the long division is proved for every chunk; stripping preserves the value, and the cohort argument gives the same exponent for the passed and the original preference | `div_scale_paths_terminating_quotients_and_precision_carry`, `div_all_width_pairs_coefficient_exponent_sign_classes` |
+| Division: `k>0`/`k=0`; each divisor digit length 1..34, hence each chunk limit 4..37; exact before scaling (`used=0`), exact after part of the scaling (`0<used<k`), exact at the full scale (`0<used=k`), or remainder nonzero (`used=k`) | The digit-length bounds put each full-scale quotient in `[10^(P-1),10^35)`; early exact quotients are positive and no larger; the long division is proved for every chunk. A quotient exact before scaling is passed unstripped at the preference. One that becomes exact at `used>0` has fewer than `used` trailing zeros, since `used` or more would make `a/b` an integer; stripping them preserves the value, and the cohort argument gives the same exponent for the passed and the original preference | `div_early_exact_and_native_width_boundaries`, `div_generated_cancelled_denominators_at_chunk_boundaries`, `div_generated_immediate_exact_precision_and_cohort_edges`, `div_scale_paths_terminating_quotients_and_precision_carry`, `div_all_width_pairs_coefficient_exponent_sign_classes` |
 | Division output: exact/inexact; carry/no carry; maximum finite neighbors; underflow and cohort clamps | The fit proof applies to the scaled quotient and its sticky flag; overflow uses the exact magnitude without a direction | `div_range_boundaries_overflow_underflow_and_cohorts`, `div_all_width_pairs_bigint_random` |
 | Quantize: target outside/inside range; zero/nonzero; e>=q/e<q; scale-up digit guard pass/fail | Target validation bounds every exponent difference; the guarded power product is exact or cannot fit at q; zero bypasses powers | `quantize_all_width_coefficient_exponent_target_sign_classes`, `quantize_zero_all_targets_invalid_targets_and_precision_edges` |
 | Quantize: exact/nonzero remainder; k<=38/k>=39; signed increment/no increment | Euclidean division selects one directed endpoint, always below 10^P; sign and q are preserved including rounded zero | `quantize_all_width_coefficient_exponent_target_sign_classes`, `quantize_decimal32_exhaustive_reference`, `quantize_all_widths_bigint_million` |
@@ -2510,19 +2658,14 @@ server performance or universal performance parity.
 
 On 2026-11-05, `bash scripts/db-integration.sh all` ran from 21:19:38 to
 21:30:48 UTC on an aarch64 macOS Docker host, exit 0. Each database stage used
-a freshly generated password. Later changes write the same runner URLs as
-plain strings and leave the database adapter and shared codec code
-unchanged. All eight driver suites
-passed (8/8): MySQL SQLx, Diesel, mysql sync and mysql_async, and PostgreSQL
+a freshly generated password. All eight driver suites passed (8/8): MySQL SQLx, Diesel, mysql sync and mysql_async, and PostgreSQL
 SQLx, Diesel, postgres sync and tokio-postgres. The containers used pinned
-MySQL 9.7.4 and PostgreSQL 18.6 images. The command, pinned images, native
-client setup and version assertions are documented in
+MySQL 9.7.4 and PostgreSQL 18.6 images. The type-name comparison of the SQLx
+PostgreSQL adapter and the tests for rejected column types and text-format
+reads were added later; all eight suites also passed with them on the same
+server versions. The command, pinned images, native client setup and version
+assertions are documented in
 [the live-test instructions](../db-integration/README.md).
-
-On 2026-11-05, the `verification/kani-suite.sh` harnesses passed 75/75 for
-the current source on aarch64 macOS with Kani 0.68.0, run with `-j 2`,
-including the database-grammar fast-path harnesses described under Direct
-Kani harnesses.
 
 ### MySQL context-free server evaluation
 

@@ -105,8 +105,10 @@ Items 1–7 concern finite operands; infinity and NaN operands follow
    transformations retain their separate exponent rules below.
 7. The sign of a zero result follows IEEE 754-2019. Where IEEE 754-2019 makes
    that sign depend on the rounding direction, an operation called without a
-   direction gives +0. Binary floating-point conversion preserves the source
-   sign, also on underflow to zero; a binary-to-decimal zero has exponent zero.
+   direction gives +0. A nonzero exact result that is rounded to zero has the
+   sign of the exact result. Binary floating-point conversion preserves the
+   source sign, also on underflow to zero; a binary-to-decimal zero has
+   exponent zero.
 
 ## Infinity and NaN
 

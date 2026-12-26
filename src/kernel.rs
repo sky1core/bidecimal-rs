@@ -463,8 +463,33 @@ fn cmp_mag(a: Unpacked, b: Unpacked) -> Ordering {
     clippy::arithmetic_side_effects,
     reason = "canonical Decimal32 coefficients < 10^7 and exponents in -101..=90; clamping the gap to -7..=7 bounds both powers by 10^7 and products below 10^14 < 2^63"
 )]
+#[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+    requires
+        a.coeff < 10000000int, b.coeff < 10000000int,
+        -101 <= a.exp <= 90, -101 <= b.exp <= 90,
+    ensures
+        ret.0 < 100000000000000int,
+        ret.1 < 100000000000000int,
+        ret.0 == 0 <==> a.coeff == 0,
+        ret.1 == 0 <==> b.coeff == 0,
+        crate::verus_model::same_order(
+            ret.0 as int, ret.1 as int,
+            a.coeff * vstd::arithmetic::power::pow(10, (a.exp - crate::verus_model::min_exp(a, b)) as nat),
+            b.coeff * vstd::arithmetic::power::pow(10, (b.exp - crate::verus_model::min_exp(a, b)) as nat)),
+))]
 fn clamped_magnitudes_32(a: Unpacked, b: Unpacked) -> (u64, u64) {
     let gap = (a.exp - b.exp).clamp(-7, 7);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        crate::verus_model::lemma_comparison_scale_32(a.coeff as int, (if gap > 0 { gap as int } else { 0 }) as nat);
+        crate::verus_model::lemma_comparison_scale_32(b.coeff as int, (if gap < 0 { -(gap as int) } else { 0 }) as nat);
+        crate::verus_model::lemma_comparison_clamp_32(a, b, gap as int);
+        vstd::arithmetic::power::lemma_pow0(10);
+        assert(a.coeff * vstd::arithmetic::power::pow(10, 0) == a.coeff) by (nonlinear_arith)
+            requires vstd::arithmetic::power::pow(10, 0) == 1;
+        assert(b.coeff * vstd::arithmetic::power::pow(10, 0) == b.coeff) by (nonlinear_arith)
+            requires vstd::arithmetic::power::pow(10, 0) == 1;
+    }
     if gap >= 0 {
         ((a.coeff as u64) * pow10_64(gap as u32), b.coeff as u64)
     } else {
@@ -661,12 +686,39 @@ fn cmp_128(a: Unpacked, b: Unpacked) -> Ordering {
     clippy::arithmetic_side_effects,
     reason = "W32/W64 multiply only in clamped_magnitudes_32/64; remaining arithmetic has P=34 and coefficients < 10^P, exponent difference in -12287..=12287, powers <= 38-P and scaled coefficients < 10^38 < 2^127"
 )]
+#[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+    requires
+        crate::layout::bid_width(W::LAYOUT),
+        crate::layout::in_range(a, W::LAYOUT),
+        crate::layout::in_range(b, W::LAYOUT),
+    ensures
+        ret == (crate::verus_model::comparison_value(a, b) == crate::verus_model::comparison_value(b, a)),
+))]
 pub(crate) fn eq<W: Width>(a: Unpacked, b: Unpacked) -> bool {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        crate::layout::lemma_layout_values();
+        reveal(vstd::arithmetic::power::pow);
+        assert(vstd::arithmetic::power::pow(10, 7) == 10000000int) by (compute_only);
+        assert(vstd::arithmetic::power::pow(10, 16) == 10000000000000000int) by (compute_only);
+        assert(vstd::arithmetic::power::pow(10, 34) == 10000000000000000000000000000000000int) by (compute_only);
+        crate::verus_model::lemma_comparison_exact_signs(a, b);
+        vstd::arithmetic::power::lemma_pow0(10);
+    }
     if W::LAYOUT.digits == 7 {
         if a.exp == b.exp {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(a.coeff * vstd::arithmetic::power::pow(10, 0) == a.coeff) by (nonlinear_arith)
+                    requires vstd::arithmetic::power::pow(10, 0) == 1;
+                assert(b.coeff * vstd::arithmetic::power::pow(10, 0) == b.coeff) by (nonlinear_arith)
+                    requires vstd::arithmetic::power::pow(10, 0) == 1;
+            }
             return (a.coeff == b.coeff) & ((a.neg == b.neg) | (a.coeff == 0));
         }
         let (ac, bc) = clamped_magnitudes_32(a, b);
+        #[cfg(verus_keep_ghost)]
+        proof! { crate::verus_model::lemma_comparison_signs(a, b, ac as int, bc as int); }
         return (ac == bc) & ((a.neg == b.neg) | (ac == 0));
     }
     if W::LAYOUT.digits == 16 {
@@ -678,9 +730,28 @@ pub(crate) fn eq<W: Width>(a: Unpacked, b: Unpacked) -> bool {
         let mut ac = a.coeff;
         let mut bc = b.coeff;
         if gap > 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! { crate::verus_model::lemma_add_fast_scale(a.coeff as int, gap as nat); }
             ac *= pow10(gap as u32);
         } else if gap < 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! { crate::verus_model::lemma_add_fast_scale(b.coeff as int, (-gap) as nat); }
             bc *= pow10((-gap) as u32);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ac as int == a.coeff * vstd::arithmetic::power::pow(10, (a.exp - crate::verus_model::min_exp(a, b)) as nat)) by (nonlinear_arith)
+                requires
+                    gap > 0 ==> ac as int == a.coeff * vstd::arithmetic::power::pow(10, gap as nat) && crate::verus_model::min_exp(a, b) == b.exp,
+                    gap <= 0 ==> ac == a.coeff && crate::verus_model::min_exp(a, b) == a.exp,
+                    gap == a.exp - b.exp,
+                    vstd::arithmetic::power::pow(10, 0) == 1;
+            assert(bc as int == b.coeff * vstd::arithmetic::power::pow(10, (b.exp - crate::verus_model::min_exp(a, b)) as nat)) by (nonlinear_arith)
+                requires
+                    gap < 0 ==> bc as int == b.coeff * vstd::arithmetic::power::pow(10, (-gap) as nat) && crate::verus_model::min_exp(a, b) == a.exp,
+                    gap >= 0 ==> bc == b.coeff && crate::verus_model::min_exp(a, b) == b.exp,
+                    gap == a.exp - b.exp,
+                    vstd::arithmetic::power::pow(10, 0) == 1;
         }
         return (ac == bc) & ((a.neg == b.neg) | (ac == 0));
     }
@@ -692,7 +763,25 @@ pub(crate) fn eq<W: Width>(a: Unpacked, b: Unpacked) -> bool {
     clippy::arithmetic_side_effects,
     reason = "finite decoded exponents are in -6176..=6111, so their difference and negation fit i32; the guarded absolute gap is <= 33, within the power table; checked multiplication rejects products outside u128"
 )]
+#[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+    requires
+        a.coeff < 10000000000000000000000000000000000int,
+        b.coeff < 10000000000000000000000000000000000int,
+        -6176 <= a.exp <= 6111, -6176 <= b.exp <= 6111,
+        a.exp != b.exp,
+    ensures
+        ret == (crate::verus_model::comparison_value(a, b) == crate::verus_model::comparison_value(b, a)),
+))]
 fn eq_general(a: Unpacked, b: Unpacked) -> bool {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        crate::verus_model::lemma_comparison_exact_signs(a, b);
+        vstd::arithmetic::power::lemma_pow0(10);
+        assert(a.coeff * vstd::arithmetic::power::pow(10, 0) == a.coeff) by (nonlinear_arith)
+            requires vstd::arithmetic::power::pow(10, 0) == 1;
+        assert(b.coeff * vstd::arithmetic::power::pow(10, 0) == b.coeff) by (nonlinear_arith)
+            requires vstd::arithmetic::power::pow(10, 0) == 1;
+    }
     if a.coeff == 0 || b.coeff == 0 {
         return a.coeff == b.coeff;
     }
@@ -705,6 +794,14 @@ fn eq_general(a: Unpacked, b: Unpacked) -> bool {
     } else if (-33..0).contains(&gap) {
         b.coeff.checked_mul(pow10((-gap) as u32)) == Some(a.coeff)
     } else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if gap > 0 {
+                crate::verus_model::lemma_comparison_far_128(a, b);
+            } else {
+                crate::verus_model::lemma_comparison_far_128(b, a);
+            }
+        }
         false
     }
 }
@@ -716,13 +813,39 @@ const _: () = assert!(pow10(38) < (1_u128 << 127));
     clippy::arithmetic_side_effects,
     reason = "W32 alignment yields magnitudes < 10^14 < 2^63, so i64 conversion and negation are exact; W64 and W128 delegate to their bounded comparison routines"
 )]
+#[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+    requires
+        crate::layout::bid_width(W::LAYOUT),
+        crate::layout::in_range(a, W::LAYOUT),
+        crate::layout::in_range(b, W::LAYOUT),
+    ensures
+        crate::verus_model::comparison_result(ret, a, b),
+))]
 pub(crate) fn cmp<W: Width>(a: Unpacked, b: Unpacked) -> Ordering {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        crate::layout::lemma_layout_values();
+        reveal(vstd::arithmetic::power::pow);
+        assert(vstd::arithmetic::power::pow(10, 7) == 10000000int) by (compute_only);
+        assert(vstd::arithmetic::power::pow(10, 16) == 10000000000000000int) by (compute_only);
+        assert(vstd::arithmetic::power::pow(10, 34) == 10000000000000000000000000000000000int) by (compute_only);
+    }
     if W::LAYOUT.digits == 7 {
         let ac = a.coeff as i64;
         let bc = b.coeff as i64;
         let ac = if a.neg { -ac } else { ac };
         let bc = if b.neg { -bc } else { bc };
         if a.exp == b.exp {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                vstd::arithmetic::power::lemma_pow0(10);
+                assert(a.coeff * vstd::arithmetic::power::pow(10, 0) == a.coeff) by (nonlinear_arith)
+                    requires vstd::arithmetic::power::pow(10, 0) == 1;
+                assert(b.coeff * vstd::arithmetic::power::pow(10, 0) == b.coeff) by (nonlinear_arith)
+                    requires vstd::arithmetic::power::pow(10, 0) == 1;
+                assert(crate::verus_model::comparison_value(a, b) == ac as int);
+                assert(crate::verus_model::comparison_value(b, a) == bc as int);
+            }
             return ac.cmp(&bc);
         }
         let gap = (a.exp - b.exp).clamp(-7, 7);
@@ -730,9 +853,46 @@ pub(crate) fn cmp<W: Width>(a: Unpacked, b: Unpacked) -> Ordering {
         let high = if swap { bc } else { ac };
         let low = if swap { ac } else { bc };
         let distance = if swap { -gap } else { gap };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost am = a.coeff * vstd::arithmetic::power::pow(10, (if gap > 0 { gap as int } else { 0 }) as nat);
+            let ghost bm = b.coeff * vstd::arithmetic::power::pow(10, (if gap < 0 { -(gap as int) } else { 0 }) as nat);
+            crate::verus_model::lemma_comparison_scale_32(0, distance as nat);
+            crate::verus_model::lemma_comparison_scale_32(a.coeff as int, (if gap > 0 { gap as int } else { 0 }) as nat);
+            crate::verus_model::lemma_comparison_scale_32(b.coeff as int, (if gap < 0 { -(gap as int) } else { 0 }) as nat);
+            crate::verus_model::lemma_comparison_clamp_32(a, b, gap as int);
+            crate::verus_model::lemma_comparison_signs(a, b, am, bm);
+            vstd::arithmetic::power::lemma_pow0(10);
+            let ghost scale = vstd::arithmetic::power::pow(10, distance as nat);
+            if swap {
+                assert(am == a.coeff as int) by (nonlinear_arith)
+                    requires am == a.coeff as int * vstd::arithmetic::power::pow(10, 0),
+                        vstd::arithmetic::power::pow(10, 0) == 1;
+                assert(high as int * scale == if b.neg { -bm } else { bm }) by (nonlinear_arith)
+                    requires high as int == if b.neg { -(b.coeff as int) } else { b.coeff as int },
+                        bm == b.coeff as int * scale;
+            } else {
+                assert(bm == b.coeff as int) by (nonlinear_arith)
+                    requires bm == b.coeff as int * vstd::arithmetic::power::pow(10, 0),
+                        vstd::arithmetic::power::pow(10, 0) == 1;
+                assert(high as int * scale == if a.neg { -am } else { am }) by (nonlinear_arith)
+                    requires high as int == if a.neg { -(a.coeff as int) } else { a.coeff as int },
+                        am == a.coeff as int * scale;
+            }
+            assert(-100000000000000int < (high as int) * scale < 100000000000000int) by (nonlinear_arith)
+                requires -10000000int < (high as int) < 10000000int, 1 <= scale <= 10000000int;
+        }
         let scaled = high * pow10_64(distance as u32) as i64;
         let order = scaled.cmp(&low);
-        return if swap { order.reverse() } else { order };
+        return if swap {
+            match order {
+                Ordering::Less => Ordering::Greater,
+                Ordering::Equal => Ordering::Equal,
+                Ordering::Greater => Ordering::Less,
+            }
+        } else {
+            order
+        };
     }
     if W::LAYOUT.digits == 16 {
         return cmp_64(a, b);
@@ -1163,14 +1323,40 @@ pub(crate) fn mul<W: Width>(
     reason = "decoded coefficients a,b < 10^34 < 2^127; i64 sum of decoded exponents in -12352..=12222 fits. Splitting each at 10^17 gives limbs < 10^17 < 2^57; partial products p00,p11 < 10^34 and p01 < 2*10^34, so p01+c0 < 2*10^34+10^17 < 2^127. The product is H*10^34+R with H=p11+c1 < 10^34 because a*b < 10^68, and R=l1*10^17+l0 < 10^34. For H=0 the coefficient is R. Otherwise sh=digits(H)-1 is in 0..=33, H*10^(34-sh) < 10^35 and adding R/10^sh < 10^(34-sh) keeps the coefficient < 10^35 < 2^127; it is >= 10^34, satisfying sticky's coeff >= 10^(P-1) premise for every P <= 34. Every power index <= 34 <= 38; every Wide exp=pref+sh >= pref, and adding sh <= 33 fits i64"
 )]
 #[inline(never)]
+#[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+    requires
+        crate::layout::bid_width(W::LAYOUT),
+        crate::layout::in_range(a, crate::layout::W128::LAYOUT),
+        crate::layout::in_range(b, crate::layout::W128::LAYOUT),
+    ensures
+        crate::verus_model::rounded(
+            ret,
+            a.neg != b.neg,
+            a.coeff as int * b.coeff as int,
+            a.exp as int + b.exp as int,
+            a.exp as int + b.exp as int,
+            dir,
+        ),
+))]
 fn mul_general<W: Width>(
     a: Unpacked,
     b: Unpacked,
     dir: Option<Rounding>,
 ) -> Result<InRange<W>, Error> {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        crate::verus_model::lemma_add_input::<W>(a, b);
+        crate::verus_model::lemma_mul_powers();
+    }
     let pref = i64::from(a.exp) + i64::from(b.exp);
     let neg = a.neg ^ b.neg;
     let w = if a.coeff == 0 || b.coeff == 0 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(a.coeff as int * b.coeff as int == 0) by (nonlinear_arith)
+                requires a.coeff == 0 || b.coeff == 0;
+            crate::verus_model::lemma_split_side(a.coeff as int * b.coeff as int, pref as int, 0, 0, 0, W::LAYOUT);
+        }
         Wide {
             neg,
             coeff: 0,
@@ -1180,14 +1366,32 @@ fn mul_general<W: Width>(
     } else {
         let (a1, a0) = div_rem_pow10(a.coeff, 17);
         let (b1, b0) = div_rem_pow10(b.coeff, 17);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            crate::verus_model::lemma_mul_split_limbs(a.coeff as int, b.coeff as int, a1 as int, a0 as int, b1 as int, b0 as int);
+        }
         let p00 = a0 * b0;
         let p01 = a0 * b1 + a1 * b0;
         let p11 = a1 * b1;
         let (c0, l0) = div_rem_pow10(p00, 17);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(c0 < 100000000000000000u128) by (nonlinear_arith)
+                requires p00 as int == c0 as int * 100000000000000000int + l0 as int, 0 <= l0, p00 < 10000000000000000000000000000000000u128;
+        }
         let (c1, l1) = div_rem_pow10(p01 + c0, 17);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            crate::verus_model::lemma_mul_recompose(a.coeff as int, b.coeff as int, a1 as int, a0 as int, b1 as int, b0 as int, c0 as int, l0 as int, c1 as int, l1 as int);
+        }
         let h = p11 + c1;
         let r = l1 * pow10(17) + l0;
         if h == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(r as int * vstd::arithmetic::power::pow(10, 0) + 0 == r as int);
+                crate::verus_model::lemma_split_side(a.coeff as int * b.coeff as int, pref as int, r as int, 0, 0, W::LAYOUT);
+            }
             Wide {
                 neg,
                 coeff: r,
@@ -1197,6 +1401,20 @@ fn mul_general<W: Width>(
         } else {
             let sh = digits(h) - 1;
             let (t, s) = div_rem_pow10(r, sh);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert((sh + 1) as nat == sh as nat + 1);
+                crate::verus_model::lemma_mul_shift(h as int, r as int, sh as nat, t as int, s as int, W::LAYOUT);
+                vstd::arithmetic::power::lemma_pow_positive(10, (W::LAYOUT.digits - 1) as nat);
+                crate::verus_model::lemma_split_side(
+                    a.coeff as int * b.coeff as int,
+                    pref as int,
+                    h as int * vstd::arithmetic::power::pow(10, (34 - sh) as nat) + t as int,
+                    sh as nat,
+                    s as int,
+                    W::LAYOUT,
+                );
+            }
             Wide {
                 neg,
                 coeff: h * pow10(34 - sh) + t,
@@ -1205,19 +1423,43 @@ fn mul_general<W: Width>(
             }
         }
     };
+    #[cfg(verus_keep_ghost)]
+    proof! { crate::verus_model::lemma_add_fit_transfer::<W>(); }
     fit(w, pref, dir)
 }
 
 #[expect(
     clippy::arithmetic_side_effects,
-    reason = "decoded coefficients a,b < 10^34, and b != 0 after the zero checks; the i64 difference of decoded exponents is in -12287..=12287. digits(b) <= 34 and P <= 34, so k <= P+33 <= 67. For k > 0, 10^(P-1) <= a*10^k/b < 10^(P+1); for k = 0, digits(a) >= P+digits(b) gives 10^(P-1) <= a/b < 10^34. So a*10^k < b*10^35, the quotient is in 10^(P-1)..10^35 < 2^127 as fit requires with sticky, and exp = pref-k and exp+zeros (zeros <= 38) fit i64"
+    reason = "decoded coefficients a,b < 10^34, and b != 0 after the zero checks; the i64 difference of decoded exponents is in -12287..=12287. digits(b) <= 34 and P <= 34, so k <= P+33 <= 67. For k > 0, 10^(P-1) <= a*10^k/b < 10^(P+1); for k = 0, digits(a) >= P+digits(b) gives 10^(P-1) <= a/b < 10^34. So a*10^k < b*10^35. Long division stops at used <= k when exact, with quotient <= floor(a*10^k/b) < 10^35 < 2^127; sticky requires used = k and quotient >= 10^(P-1). With used = 0 an exact quotient is already at pref; otherwise stripping establishes the greatest cohort exponent. exp = pref-used and exp+zeros (zeros <= 38) fit i64"
 )]
 #[inline(never)]
+#[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+    requires
+        crate::layout::bid_width(W::LAYOUT),
+        crate::layout::in_range(a, crate::layout::W128::LAYOUT),
+        crate::layout::in_range(b, crate::layout::W128::LAYOUT),
+    ensures
+        b.coeff == 0 ==> ret == Err::<InRange<W>, Error>(if a.coeff == 0 { Error::InvalidInput } else { Error::DivisionByZero }),
+        b.coeff != 0 ==> crate::verus_model::quotient_rounded(
+            ret,
+            a.neg != b.neg,
+            a.coeff as int,
+            b.coeff as int,
+            a.exp as int - b.exp as int,
+            a.exp as int - b.exp as int,
+            dir,
+        ),
+))]
 pub(crate) fn div<W: Width>(
     a: Unpacked,
     b: Unpacked,
     dir: Option<Rounding>,
 ) -> Result<InRange<W>, Error> {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        crate::verus_model::lemma_add_input::<W>(a, b);
+        crate::verus_model::lemma_mul_powers();
+    }
     if b.coeff == 0 {
         return Err(if a.coeff == 0 {
             Error::InvalidInput
@@ -1228,6 +1470,12 @@ pub(crate) fn div<W: Width>(
     let pref = i64::from(a.exp) - i64::from(b.exp);
     let neg = a.neg ^ b.neg;
     let w = if a.coeff == 0 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            crate::verus_model::lemma_scaled_base(0, pref as int - 1, 0, pref as int, pref as int - 1);
+            crate::verus_model::lemma_scaled_base(0, pref as int, 0, pref as int - 1, pref as int - 1);
+            crate::verus_model::lemma_quotient_side_eq(0, pref as int - 1, 0, b.coeff as int, pref as int, W::LAYOUT);
+        }
         Wide {
             neg,
             coeff: 0,
@@ -1236,10 +1484,65 @@ pub(crate) fn div<W: Width>(
         }
     } else {
         let k = (W::LAYOUT.digits + digits(b.coeff)).saturating_sub(digits(a.coeff));
-        let exp = pref - i64::from(k);
-        let (q, r) = div_rem_scaled(a.coeff, k, b.coeff);
-        if r == 0 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            crate::layout::lemma_layout_values();
+            crate::verus_model::lemma_div_scale(
+                a.coeff as int,
+                b.coeff as int,
+                W::LAYOUT.digits as nat,
+                crate::verus_model::decimal_digits(a.coeff as nat),
+                crate::verus_model::decimal_digits(b.coeff as nat),
+                k as nat,
+            );
+        }
+        let (q, r, used) = div_rem_scaled(a.coeff, k, b.coeff);
+        let exp = pref - i64::from(used);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let a_coeff = a.coeff as int;
+            let b_coeff = b.coeff as int;
+            let scale = vstd::arithmetic::power::pow(10, used as nat);
+            let full_scale = vstd::arithmetic::power::pow(10, k as nat);
+            let x = a_coeff * scale;
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(x, b_coeff);
+            vstd::arithmetic::div_mod::lemma_mod_bound(x, b_coeff);
+            assert(q as int * b_coeff + r as int == x) by (nonlinear_arith)
+                requires x == b_coeff * (x / b_coeff) + x % b_coeff, q as int == x / b_coeff, r as int == x % b_coeff;
+            vstd::arithmetic::power::lemma_pow_increases(10, used as nat, k as nat);
+            vstd::arithmetic::power::lemma_pow_positive(10, used as nat);
+            vstd::arithmetic::mul::lemma_mul_strictly_positive(a_coeff, scale);
+            vstd::arithmetic::mul::lemma_mul_inequality(scale, full_scale, a_coeff);
+            vstd::arithmetic::mul::lemma_mul_is_commutative(scale, a_coeff);
+            vstd::arithmetic::mul::lemma_mul_is_commutative(full_scale, a_coeff);
+            let limit = vstd::arithmetic::power::pow(10, 35);
+            assert((q as int) < limit) by (nonlinear_arith)
+                requires q as int * b_coeff + r as int == x, r >= 0, b_coeff > 0, x < b_coeff * limit;
+            if r == 0 {
+                assert(q > 0) by {
+                    if q == 0 {
+                        assert(q as int * b_coeff == 0);
+                    }
+                }
+            } else {
+                assert(used == k);
+                let min_sticky = vstd::arithmetic::power::pow(10, (W::LAYOUT.digits - 1) as nat);
+                vstd::arithmetic::power::lemma_pow_positive(10, (W::LAYOUT.digits - 1) as nat);
+                assert(min_sticky <= q) by (nonlinear_arith)
+                    requires q as int * b_coeff + r as int == x, (r as int) < b_coeff, b_coeff > 0, b_coeff * min_sticky <= x;
+            }
+        }
+        if r == 0 && used != 0 {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! { let ghost q_div = q as int; }
             let (q, zeros) = strip_trailing_zeros(q);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                vstd::arithmetic::power::lemma_pow_positive(10, zeros as nat);
+                assert(0 < q && q as int <= q_div) by (nonlinear_arith)
+                    requires q_div == q as int * vstd::arithmetic::power::pow(10, zeros as nat), q_div > 0, vstd::arithmetic::power::pow(10, zeros as nat) > 0;
+                crate::verus_model::lemma_div_exact_side(a.coeff as int, b.coeff as int, used as nat, q_div, q as int, zeros as nat, pref as int, W::LAYOUT);
+            }
             Wide {
                 neg,
                 coeff: q,
@@ -1247,21 +1550,42 @@ pub(crate) fn div<W: Width>(
                 sticky: false,
             }
         } else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if r != 0 {
+                    crate::verus_model::lemma_div_sticky_side(a.coeff as int, b.coeff as int, k as nat, q as int, r as int, pref as int, W::LAYOUT);
+                } else {
+                    assert(used == 0);
+                    crate::verus_model::lemma_div_exact_side(a.coeff as int, b.coeff as int, 0, q as int, q as int, 0, pref as int, W::LAYOUT);
+                }
+            }
             Wide {
                 neg,
                 coeff: q,
                 exp,
-                sticky: true,
+                sticky: r != 0,
             }
         }
     };
     let pref_exp = pref.min(w.exp);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let m1 = 10 * w.coeff as int + if w.sticky { 5int } else { 0int };
+        let f1 = w.exp as int - 1;
+        let pe = pref_exp as int;
+        assert forall|ret: Result<InRange<W>, Error>|
+            #![trigger crate::verus_model::rounded(ret, w.neg, m1, f1, pe, dir)]
+            crate::verus_model::rounded(ret, w.neg, m1, f1, pe, dir)
+            implies crate::verus_model::quotient_rounded(ret, a.neg != b.neg, a.coeff as int, b.coeff as int, a.exp as int - b.exp as int, a.exp as int - b.exp as int, dir) by {
+            crate::verus_model::lemma_div_finish::<W>(ret, w.neg, a.coeff as int, b.coeff as int, pref as int, w.coeff as int, w.sticky, w.exp as int, dir);
+        }
+    }
     fit(w, pref_exp, dir)
 }
 
 #[expect(
     clippy::arithmetic_side_effects,
-    reason = "b > 0 and digits(b) <= 34, so step = 38-digits(b) is in 4..=37 and every chunk c <= step indexes the power table. r < b < 10^digits(b) gives r*10^c < 10^38 < 2^128. The precondition a*10^k < b*10^35 keeps q*10^left < 10^35, so q*10^c + t/b < 10^35 + 10^37 < 2^128; c <= left"
+    reason = "b > 0 and digits(b) <= 34, so step = 38-digits(b) is in 4..=37 and every chunk c <= step indexes the power table. r < b < 10^digits(b) gives r*10^c < 10^38 < 2^128. The precondition a*10^k < b*10^35 keeps q*10^left < 10^35, so q*10^c + t/b < 10^35 + 10^37 < 2^128; c <= left. Narrow division is used only when both operands fit u64; b remains nonzero after casting. For each division n/d = v, v*d <= n, so n-v*d is the exact remainder without overflow or underflow. used = k-left <= k"
 )]
 #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
     requires
@@ -1269,15 +1593,35 @@ pub(crate) fn div<W: Width>(
         0 < b < 10_000_000_000_000_000_000_000_000_000_000_000u128,
         (a as int) * vstd::arithmetic::power::pow(10, k as nat) < (b as int) * vstd::arithmetic::power::pow(10, 35),
     ensures
-        ret.0 as int == (a as int * vstd::arithmetic::power::pow(10, k as nat)) / (b as int),
-        ret.1 as int == (a as int * vstd::arithmetic::power::pow(10, k as nat)) % (b as int),
+        ret.2 <= k,
+        ret.2 < k ==> ret.1 == 0,
+        ret.0 as int == (a as int * vstd::arithmetic::power::pow(10, ret.2 as nat)) / (b as int),
+        ret.1 as int == (a as int * vstd::arithmetic::power::pow(10, ret.2 as nat)) % (b as int),
 ))]
-fn div_rem_scaled(a: u128, k: u32, b: u128) -> (u128, u128) {
+fn div_rem_scaled(a: u128, k: u32, b: u128) -> (u128, u128, u32) {
     #[cfg(verus_keep_ghost)]
     proof! { crate::verus_model::lemma_div_scaled_start(a as int, b as int, crate::verus_model::decimal_digits(b as nat)); }
+    let (mut q, mut r) = if a <= u128::from(u64::MAX) && b <= u128::from(u64::MAX) {
+        let a = a as u64;
+        let b = b as u64;
+        let q = a / b;
+        (u128::from(q), u128::from(a % b))
+    } else {
+        let q = a / b;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(a as int, b as int);
+            vstd::arithmetic::div_mod::lemma_mod_bound(a as int, b as int);
+            vstd::arithmetic::mul::lemma_mul_is_commutative(q as int, b as int);
+        }
+        (q, a - q * b)
+    };
+    if r == 0 || k == 0 {
+        #[cfg(verus_keep_ghost)]
+        proof! { crate::verus_model::lemma_div_scaled_end(a as int, b as int, 0, q as int, r as int); }
+        return (q, r, 0);
+    }
     let step = 38 - digits(b);
-    let mut q = a / b;
-    let mut r = a % b;
     let mut left = k;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -1290,7 +1634,7 @@ fn div_rem_scaled(a: u128, k: u32, b: u128) -> (u128, u128) {
             q as int * b as int + r as int == a as int * vstd::arithmetic::power::pow(10, (k - left) as nat),
         decreases left,
     ))]
-    while left > 0 {
+    while left > 0 && r != 0 {
         let c = left.min(step);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1298,19 +1642,31 @@ fn div_rem_scaled(a: u128, k: u32, b: u128) -> (u128, u128) {
             assert((k - left) as nat + c as nat == (k - (left - c)) as nat);
         }
         let t = r * pow10(c);
-        q = q * pow10(c) + t / b;
-        r = t % b;
+        let next = t / b;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(t as int, b as int);
+            vstd::arithmetic::div_mod::lemma_mod_bound(t as int, b as int);
+            vstd::arithmetic::mul::lemma_mul_is_commutative(next as int, b as int);
+        }
+        r = t - next * b;
+        q = q * pow10(c) + next;
         left -= c;
     }
     #[cfg(verus_keep_ghost)]
-    proof! { crate::verus_model::lemma_div_scaled_end(a as int, b as int, k as nat, q as int, r as int); }
-    (q, r)
+    proof! { crate::verus_model::lemma_div_scaled_end(a as int, b as int, (k - left) as nat, q as int, r as int); }
+    (q, r, k - left)
 }
 
 #[expect(
     clippy::arithmetic_side_effects,
     reason = "decoded coeff < 10^P < 2^127, P in {7,16,34}, decoded and checked target exponents in -6176..=6111, so differences fit i32. Zero bypasses scaling; the digit guard bounds shift <= P-1 <= 33 before pow10 and the product < 10^P. Division receives coeff < 2^127 and k >= 1; quotient <= (10^P-1)/10, so even its increment < 10^P. The returned exponent is the checked target"
 )]
+#[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+    ensures
+        !(W::LAYOUT.qmin <= exp <= W::LAYOUT.qmax) ==> ret == Err::<InRange<W>, Error>(Error::InvalidInput),
+        W::LAYOUT.qmin <= exp <= W::LAYOUT.qmax ==> crate::verus_model::quantized(ret, value.view(), exp as int, dir),
+))]
 pub(crate) fn quantize<W: Width>(
     value: InRange<W>,
     exp: i32,
@@ -1318,6 +1674,14 @@ pub(crate) fn quantize<W: Width>(
 ) -> Result<InRange<W>, Error> {
     let lay = &W::LAYOUT;
     let value = value.unpacked();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        crate::layout::lemma_layout_values();
+        vstd::arithmetic::power::lemma_pow_positive(10, W::LAYOUT.digits as nat);
+        crate::verus_model::lemma_pow10_bounds(W::LAYOUT.digits as nat);
+        crate::verus_model::lemma_pow10_step((W::LAYOUT.digits - 1) as nat);
+        vstd::arithmetic::power::lemma_pow0(10);
+    }
     if !(lay.qmin..=lay.qmax).contains(&exp) {
         return Err(Error::InvalidInput);
     }
@@ -1326,13 +1690,91 @@ pub(crate) fn quantize<W: Width>(
     } else if value.exp >= exp {
         let shift = (value.exp - exp) as u32;
         if digits(value.coeff) + shift > lay.digits {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let d = crate::verus_model::decimal_digits(value.coeff as nat) as nat;
+                vstd::arithmetic::power::lemma_pow_adds(10, (d - 1) as nat, shift as nat);
+                vstd::arithmetic::power::lemma_pow_increases(10, W::LAYOUT.digits as nat, ((d - 1) as nat + shift as nat) as nat);
+                vstd::arithmetic::power::lemma_pow_positive(10, shift as nat);
+                assert(value.coeff * vstd::arithmetic::power::pow(10, shift as nat) >= vstd::arithmetic::power::pow(10, W::LAYOUT.digits as nat)) by (nonlinear_arith)
+                    requires
+                        vstd::arithmetic::power::pow(10, (d - 1) as nat) <= value.coeff,
+                        vstd::arithmetic::power::pow(10, ((d - 1) as nat + shift as nat) as nat) == vstd::arithmetic::power::pow(10, (d - 1) as nat) * vstd::arithmetic::power::pow(10, shift as nat),
+                        vstd::arithmetic::power::pow(10, W::LAYOUT.digits as nat) <= vstd::arithmetic::power::pow(10, ((d - 1) as nat + shift as nat) as nat),
+                        vstd::arithmetic::power::pow(10, shift as nat) > 0;
+                let m = if value.exp <= exp { value.exp as int } else { exp as int };
+                let x = value.coeff * vstd::arithmetic::power::pow(10, (value.exp - m) as nat);
+                let unit = vstd::arithmetic::power::pow(10, (exp - m) as nat);
+                let p10 = vstd::arithmetic::power::pow(10, W::LAYOUT.digits as nat);
+                assert(m == exp && (value.exp - m) as nat == shift as nat);
+                assert(x > (p10 - 1) * unit && x >= p10 * unit) by (nonlinear_arith)
+                    requires unit == vstd::arithmetic::power::pow(10, (exp - m) as nat), m == exp, vstd::arithmetic::power::pow(10, 0) == 1,
+                        x == value.coeff * vstd::arithmetic::power::pow(10, shift as nat),
+                        value.coeff * vstd::arithmetic::power::pow(10, shift as nat) >= p10;
+            }
             return Err(Error::InvalidInput);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let d = crate::verus_model::decimal_digits(value.coeff as nat) as nat;
+            vstd::arithmetic::power::lemma_pow_adds(10, d, shift as nat);
+            vstd::arithmetic::power::lemma_pow_increases(10, (d + shift as nat) as nat, W::LAYOUT.digits as nat);
+            vstd::arithmetic::power::lemma_pow_positive(10, shift as nat);
+            assert(value.coeff * vstd::arithmetic::power::pow(10, shift as nat) < vstd::arithmetic::power::pow(10, W::LAYOUT.digits as nat)) by (nonlinear_arith)
+                requires
+                    value.coeff < vstd::arithmetic::power::pow(10, d),
+                    vstd::arithmetic::power::pow(10, (d + shift as nat) as nat) == vstd::arithmetic::power::pow(10, d) * vstd::arithmetic::power::pow(10, shift as nat),
+                    vstd::arithmetic::power::pow(10, (d + shift as nat) as nat) <= vstd::arithmetic::power::pow(10, W::LAYOUT.digits as nat),
+                    vstd::arithmetic::power::pow(10, shift as nat) > 0;
         }
         value.coeff * pow10(shift)
     } else {
         let (q, r) = div_rem_pow10(value.coeff, (exp - value.exp) as u32);
-        q + u128::from(r != 0 && (dir == Rounding::TowardPositive) != value.neg)
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let t = vstd::arithmetic::power::pow(10, (exp - value.exp) as nat);
+            let up = (dir == Rounding::TowardPositive) != value.neg;
+            let n = q + if r != 0 && up { 1int } else { 0int };
+            vstd::arithmetic::power::lemma_pow_increases(10, 1, (exp - value.exp) as nat);
+            vstd::arithmetic::power::lemma_pow1(10);
+            assert(q * 10 < vstd::arithmetic::power::pow(10, W::LAYOUT.digits as nat)) by (nonlinear_arith)
+                requires value.coeff == q * t + r, 0 <= r, t >= 10, q >= 0,
+                    value.coeff < vstd::arithmetic::power::pow(10, W::LAYOUT.digits as nat);
+            assert(n < vstd::arithmetic::power::pow(10, W::LAYOUT.digits as nat)) by (nonlinear_arith)
+                requires q * 10 < vstd::arithmetic::power::pow(10, W::LAYOUT.digits as nat),
+                    vstd::arithmetic::power::pow(10, W::LAYOUT.digits as nat) == 10 * vstd::arithmetic::power::pow(10, (W::LAYOUT.digits - 1) as nat),
+                    n <= q + 1, q >= 0;
+            assert(value.coeff * vstd::arithmetic::power::pow(10, 0) == value.coeff) by (nonlinear_arith)
+                requires vstd::arithmetic::power::pow(10, 0) == 1;
+            assert(up ==> (n - 1) * t < value.coeff && value.coeff <= n * t) by (nonlinear_arith)
+                requires value.coeff == q * t + r, 0 <= r < t, n == q + if r != 0 && up { 1int } else { 0int };
+            assert(!up ==> n * t <= value.coeff && value.coeff < (n + 1) * t) by (nonlinear_arith)
+                requires value.coeff == q * t + r, 0 <= r < t, n == q + if r != 0 && up { 1int } else { 0int };
+        }
+        q + (r != 0 && (dir == Rounding::TowardPositive) != value.neg) as u128
     };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let m = if value.exp <= exp { value.exp as int } else { exp as int };
+        let x = value.coeff * vstd::arithmetic::power::pow(10, (value.exp - m) as nat);
+        let unit = vstd::arithmetic::power::pow(10, (exp - m) as nat);
+        let up = (dir == Rounding::TowardPositive) != value.neg;
+        vstd::arithmetic::power::lemma_pow_positive(10, (exp - m) as nat);
+        assert(coeff < vstd::arithmetic::power::pow(10, W::LAYOUT.digits as nat));
+        if value.coeff == 0 {
+            assert(x == 0 && coeff == 0) by (nonlinear_arith)
+                requires x == value.coeff * vstd::arithmetic::power::pow(10, (value.exp - m) as nat), value.coeff == 0, coeff == 0;
+        } else if value.exp >= exp {
+            assert(unit == 1 && x == coeff) by (nonlinear_arith)
+                requires m == exp, unit == vstd::arithmetic::power::pow(10, (exp - m) as nat), vstd::arithmetic::power::pow(10, 0) == 1,
+                    x == value.coeff * vstd::arithmetic::power::pow(10, (value.exp - m) as nat),
+                    coeff == value.coeff * vstd::arithmetic::power::pow(10, (value.exp - exp) as nat);
+        }
+        assert(up ==> (coeff - 1) * unit < x && x <= coeff * unit) by (nonlinear_arith)
+            requires unit > 0, x == coeff && unit == 1 || x == 0 && coeff == 0 || (up ==> (coeff - 1) * unit < x && x <= coeff * unit);
+        assert(!up ==> coeff * unit <= x && x < (coeff + 1) * unit) by (nonlinear_arith)
+            requires unit > 0, x == coeff && unit == 1 || x == 0 && coeff == 0 || (!up ==> coeff * unit <= x && x < (coeff + 1) * unit);
+    }
     Ok(InRange::unchecked(Unpacked {
         neg: value.neg,
         coeff,

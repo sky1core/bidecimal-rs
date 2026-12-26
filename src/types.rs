@@ -20,6 +20,8 @@ use crate::layout::{self, InRange, Unpacked, W32, W64, W128, Width};
 use crate::operand::sealed::{Class, Sealed};
 use crate::ordered::sealed::Keyed;
 use crate::{Error, Operand, Rounding};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::{SpecOrd, proof, verus_spec};
 
 #[inline]
 fn add_sub_general<W: Width, A: Operand, B: Operand, const SUBTRACT: bool>(
@@ -1578,7 +1580,20 @@ fn cmp_by_class<W: Width>(a: impl Sealed, b: impl Sealed) -> Option<Ordering> {
     })
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+    requires
+        crate::layout::bid_width(W::LAYOUT),
+        value.coeff < 0x8000_0000_0000_0000_0000_0000_0000_0000u128,
+    ensures
+        crate::verus_model::narrowed(ret, value, dir),
+))]
 fn narrow<W: Width>(value: Unpacked, dir: Option<Rounding>) -> Result<InRange<W>, Error> {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        crate::layout::lemma_layout_values();
+        crate::verus_model::lemma_add_fit_transfer::<W>();
+        crate::verus_model::lemma_narrow_same_side(value, W::LAYOUT);
+    }
     kernel::fit(
         Wide {
             neg: value.neg,
@@ -1739,3 +1754,7 @@ width_pair!(
     encode_128,
     from_d128_rounded
 );
+
+#[cfg(kani)]
+#[path = "types_proofs.rs"]
+mod proofs;

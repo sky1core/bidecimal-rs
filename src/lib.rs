@@ -115,6 +115,8 @@ mod serde_support;
 mod tables;
 mod types;
 #[cfg(verus_keep_ghost)]
+mod verus_goal;
+#[cfg(verus_keep_ghost)]
 mod verus_model;
 #[cfg(verus_keep_ghost)]
 mod verus_std;
@@ -146,6 +148,8 @@ extern crate std;
 ))]
 mod database;
 
+#[cfg(kani)]
+mod addsub_proofs;
 #[cfg(test)]
 mod addsub_tests;
 #[cfg(test)]
@@ -168,6 +172,8 @@ mod kernel_tests;
 mod layout_proofs;
 #[cfg(test)]
 mod mul_tests;
+#[cfg(kani)]
+mod muldiv_proofs;
 #[cfg(test)]
 mod multiple_tests;
 #[cfg(test)]
@@ -176,8 +182,12 @@ mod parse_tests;
 mod quantize_tests;
 #[cfg(test)]
 mod refbid;
+#[cfg(kani)]
+mod route_proofs;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
+#[cfg(kani)]
+mod special_proofs;
 #[cfg(test)]
 mod special_tests;
 #[cfg(test)]
