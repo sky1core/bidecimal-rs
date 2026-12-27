@@ -97,7 +97,7 @@ Rounded overflow gives signed infinity; underflow gives a subnormal or signed
 zero. Binary-to-decimal zeros have exponent zero. NaNs retain their sign,
 become quiet, and retain their integer payload only if it fits. Binary
 subnormals use the same digit rule and can retain expansion noise:
-`Decimal64::from_f64(5e-324)` has value `4.94065645841247E-324`.
+`Decimal64::from_f64(5e-324)` has value 4.94065645841247 × 10^−324.
 See the [binary conversion contract](docs/SPEC.md#binary-floating-point-conversion)
 for range, payload, cohort and round-trip limits. Exact parsing, decimal
 arithmetic and width conversion are unchanged; serde still rejects floats.
