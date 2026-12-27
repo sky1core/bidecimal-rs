@@ -6,14 +6,13 @@
     clippy::panic
 )]
 
-//! Manual binary floating-point conversion. See the exact expansion and
+//! Manual binary floating-point conversion. See the scaling and
 //! single-rounding arguments in docs/VERIFICATION.md.
 
 use crate::layout::{InRange, Unpacked, Width};
 use crate::operand::sealed::Class;
 use crate::tables::{
-    BINARY_POW5, BINARY_POW5_CACHE, BINARY_POW5_CACHE_EXT, BINARY_SUBNORMAL_POW5, F32_POW10,
-    F64_POW10, pow10, pow10_64,
+    BINARY_POW5, BINARY_POW5_CACHE, BINARY_POW5_CACHE_EXT, F32_POW10, F64_POW10, pow10, pow10_64,
 };
 
 pub(crate) enum Converted<W: Width> {
@@ -359,118 +358,8 @@ fn rational_f32<const WIDE: bool>(value: Unpacked) -> f32 {
     f32::from_bits((u32::from(value.neg) << 31) | (biased << 23) | (coefficient - (1 << 23)))
 }
 
-// Exact m * 5^k or m * 2^k, not a truncated floating approximation.
-// m < 2^53 and k <= 1074 give at most 767 decimal digits. The positive
-// binary-exponent case has at most 309 digits. 86 limbs hold 774 digits.
-struct DecimalInteger {
-    limbs: [u32; 86],
-    used: usize,
-}
-
-impl DecimalInteger {
-    #[expect(
-        clippy::arithmetic_side_effects,
-        clippy::expect_used,
-        reason = "the nonzero binary significand is below 2^53 and needs at most two base-10^9 limbs; division decreases it and used stays below 86"
-    )]
-    fn new(mut significand: u64) -> Self {
-        let mut result = Self {
-            limbs: [0; 86],
-            used: 0,
-        };
-        loop {
-            *result
-                .limbs
-                .get_mut(result.used)
-                .expect("two-limb significand") = (significand % 1_000_000_000) as u32;
-            result.used += 1;
-            significand /= 1_000_000_000;
-            if significand == 0 {
-                return result;
-            }
-        }
-    }
-
-    #[expect(
-        clippy::arithmetic_side_effects,
-        clippy::expect_used,
-        reason = "factor<=2^63 and carry<factor give limb*factor+carry<10^9*2^63<2^93; the exact <=767-digit expansion fits 86 limbs, including every intermediate carry append"
-    )]
-    fn multiply(&mut self, factor: u64) {
-        let mut carry = 0_u128;
-        for limb in self.limbs.iter_mut().take(self.used) {
-            let product = u128::from(*limb) * u128::from(factor) + carry;
-            *limb = (product % 1_000_000_000) as u32;
-            carry = product / 1_000_000_000;
-        }
-        while carry != 0 {
-            *self
-                .limbs
-                .get_mut(self.used)
-                .expect("774-digit exact integer capacity") = (carry % 1_000_000_000) as u32;
-            self.used += 1;
-            carry /= 1_000_000_000;
-        }
-    }
-
-    #[expect(
-        clippy::arithmetic_side_effects,
-        clippy::indexing_slicing,
-        reason = "used is 1..=86; drop<=1074, keep<=15; at most 23 high digits are accumulated before the partial-limb division, so all arithmetic fits u128; a guard index exists only for 0<drop<=len"
-    )]
-    fn round<W: Width>(&self, quantum: i32, neg: bool, precision: u32) -> Converted<W> {
-        let len = (self.used as u32 - 1) * 9
-            + crate::kernel::digits_64(u64::from(self.limbs[self.used - 1]));
-        let drop = len
-            .saturating_sub(precision)
-            .max((W::LAYOUT.qmin - quantum).max(0) as u32);
-        let whole = (drop / 9) as usize;
-        let part = drop % 9;
-        let mut coefficient = 0_u128;
-        for &limb in self.limbs.iter().take(self.used).skip(whole).rev() {
-            coefficient = coefficient * 1_000_000_000 + u128::from(limb);
-        }
-        let divisor = pow10(part);
-        let remainder = coefficient % divisor;
-        coefficient /= divisor;
-        let increment = if drop == 0 || drop > len {
-            false
-        } else {
-            let (remainder, half, tail) = if part == 0 {
-                (u128::from(self.limbs[whole - 1]), 500_000_000, whole - 1)
-            } else {
-                (remainder, divisor / 2, whole)
-            };
-            remainder > half
-                || (remainder == half
-                    && (coefficient & 1 != 0
-                        || self.limbs.iter().take(tail).any(|&limb| limb != 0)))
-        };
-        finish::<W>(
-            coefficient + u128::from(increment),
-            quantum + drop as i32,
-            neg,
-            precision,
-        )
-    }
-}
-
 pub(crate) fn from_f64<W: Width>(value: f64) -> Converted<W> {
     from_bits::<W, false>(value.to_bits())
-}
-
-// m * 5^(27*floor(k/27)) for 999<=k<=1074 from the three cached powers.
-#[inline(never)]
-#[expect(
-    clippy::arithmetic_side_effects,
-    clippy::indexing_slicing,
-    reason = "999<=k<=1074 gives floor(k/27) in 37..=39, one of three cached powers"
-)]
-fn deep_subnormal_expansion(significand: u64, k: u32) -> DecimalInteger {
-    let (limbs, used) = BINARY_SUBNORMAL_POW5[(k / 27 - 37) as usize];
-    let mut integer = DecimalInteger { limbs, used };
-    integer.multiply(significand);
-    integer
 }
 
 pub(crate) fn from_f32<W: Width>(value: f32) -> Converted<W> {
@@ -479,8 +368,7 @@ pub(crate) fn from_f32<W: Width>(value: f32) -> Converted<W> {
 
 #[expect(
     clippy::arithmetic_side_effects,
-    clippy::indexing_slicing,
-    reason = "binary fields give m<2^53 and -1074<=e<=971; cancellation shifts <=52; u128 operations require bit-width certificates; the table index is checked against the 56 entries"
+    reason = "field widths are constants: every shift is <=63 and every mask is a power of two minus one"
 )]
 fn from_bits<W: Width, const SINGLE: bool>(bits: u64) -> Converted<W> {
     let (fraction_bits, bias, exponent_mask, sign_bit, source_digits) = if SINGLE {
@@ -509,35 +397,55 @@ fn from_bits<W: Width, const SINGLE: bool>(bits: u64) -> Converted<W> {
         }));
     }
 
-    let mut significand = fraction;
-    let mut exponent = if raw_exponent == 0 {
-        1 - bias - fraction_bits
-    } else {
-        significand |= 1_u64 << fraction_bits;
-        raw_exponent as i32 - bias - fraction_bits
-    };
-    if exponent < 0 {
-        let cancelled = significand.trailing_zeros().min(exponent.unsigned_abs());
-        significand >>= cancelled;
-        exponent += cancelled as i32;
-    }
-    let quantum = exponent.min(0);
+    let (significand, exponent) = reduced_significand(fraction, raw_exponent, fraction_bits, bias);
     let precision = W::LAYOUT.digits.min(source_digits);
-    if exponent >= 0 && significand.bit_width() + exponent as u32 <= 128 {
-        return rounded_integer::<W>(u128::from(significand) << exponent, quantum, neg, precision);
+    if let Some(integer) = exact_integer(significand, exponent) {
+        return rounded_integer::<W>(integer, exponent.min(0), neg, precision);
     }
-    if exponent < 0 && exponent.unsigned_abs() < BINARY_POW5.len() as u32 {
-        let power = BINARY_POW5[exponent.unsigned_abs() as usize];
-        if significand.bit_width() + power.bit_width() <= 128 {
-            return rounded_integer::<W>(u128::from(significand) * power, quantum, neg, precision);
-        }
+    let (coefficient, quantum) =
+        rounded_by_cached_power(significand, exponent, precision, W::LAYOUT.qmin);
+    finish::<W>(coefficient, quantum, neg, precision)
+}
+
+/// The finite nonzero source value as `m * 2^e`, where `m` is odd if `e < 0`.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "m<2^53 and -1074<=e<=971; m is nonzero, so the shift is <=52 and leaves e<=0"
+)]
+fn reduced_significand(
+    fraction: u64,
+    raw_exponent: u64,
+    fraction_bits: i32,
+    bias: i32,
+) -> (u64, i32) {
+    let (significand, exponent) = if raw_exponent == 0 {
+        (fraction, 1 - bias - fraction_bits)
+    } else {
+        (
+            fraction | 1_u64 << fraction_bits,
+            raw_exponent as i32 - bias - fraction_bits,
+        )
+    };
+    if exponent >= 0 {
+        return (significand, exponent);
     }
-    if let Some((coefficient, quantum)) =
-        interval_from_binary(significand, exponent, precision, W::LAYOUT.qmin)
-    {
-        return finish::<W>(coefficient, quantum, neg, precision);
+    let cancelled = significand.trailing_zeros().min(exponent.unsigned_abs());
+    (significand >> cancelled, exponent + cancelled as i32)
+}
+
+/// `m * 2^e` in units of `10^min(e, 0)`, if the bit widths certify that it
+/// fits u128.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "m<2^53 and e<=971 bound the sums; the shift and the product run only below 2^128"
+)]
+fn exact_integer(significand: u64, exponent: i32) -> Option<u128> {
+    if exponent >= 0 {
+        return (significand.bit_width() + exponent as u32 <= 128)
+            .then(|| u128::from(significand) << exponent);
     }
-    from_binary_slow::<W>(significand, exponent, quantum, neg, precision)
+    let power = BINARY_POW5.get(exponent.unsigned_abs() as usize)?;
+    (significand.bit_width() + power.bit_width() <= 128).then(|| u128::from(significand) * power)
 }
 
 #[expect(
@@ -623,135 +531,69 @@ fn finish<W: Width>(
 // Both products fit i32. Changing the supported source format requires
 // re-establishing the domains, cache coverage and these integer identities.
 
-#[inline(never)]
+// The decimal quantum q for values in [2^E, 2^(E+1)), the cached power for
+// 10^-q, and the right shift that scales the upper 128 product bits to x/10^q.
 #[expect(
     clippy::arithmetic_side_effects,
-    reason = "decoded nonzero significand has at most 53 bits; E in -1074..1023 and s in -342..338 bound log products; positive shifts are checked before use; two endpoint sums are checked"
+    clippy::indexing_slicing,
+    reason = "E in -1074..=1023, precision in 6..=15 and qmin<=-101 give s in -302..=338, so both products fit i32 and both table indexes are in range"
 )]
-// Certify rounding of m * 2^e without expanding all decimal digits.
-// Called only after the exact u128 paths fail, with 0 < m < 2^53,
-// precision in {6, 7, 15}, and a sealed decimal width's qmin. Cancellation
-// preserves the binary value and E=e+floor(log2(m)) remains in -1074..1023.
-// The cached normalized product encloses the exact scaled value in [low, low+2].
-// Both endpoints must select the same decimal grid and nearest-even result;
-// otherwise the caller retains the original exact expansion fallback.
-fn interval_from_binary(m: u64, e: i32, precision: u32, qmin: i32) -> Option<(u128, i32)> {
-    let bitlen = m.bit_width();
-    let big_e = e + bitlen as i32 - 1;
+fn cached_scale(binary_order: i32, precision: u32, qmin: i32) -> (u128, i32, i32) {
     // Since 2^E <= x < 2^(E+1), floor(log10(2^E)) underestimates
     // floor(log10(x)) by at most one. Before the qmin clamp, scaling by
     // 10^-q gives less than 2*10^precision, so at most one decimal digit
     // must be dropped. The clamp can only decrease the scaled value.
-    let q = (((big_e * 78913) >> 18) - precision as i32 + 1).max(qmin);
-    let s = -q;
-    let c = if s <= 308 {
-        *BINARY_POW5_CACHE.get((s + 342) as usize)?
+    let quantum = (((binary_order * 78913) >> 18) - precision as i32 + 1).max(qmin);
+    let s = -quantum;
+    let power = if s <= 308 {
+        BINARY_POW5_CACHE[(s + 342) as usize]
     } else {
-        *BINARY_POW5_CACHE_EXT.get((s - 309) as usize)?
+        BINARY_POW5_CACHE_EXT[(s - 309) as usize]
     };
-    let z = m.leading_zeros();
-    let w = m << z;
-    let product_lo = u128::from(w) * u128::from(c as u64);
-    let low = (u128::from(w) * (c >> 64)).checked_add(product_lo >> 64)?;
-    // Cache truncation plus discarded product bits contribute less than two.
-    let high = low.checked_add(2)?;
-    let shift = -(e + ((s * 217706) >> 16) - 63 - z as i32);
-    let (coefficient, long) = interval_round(low, high, shift, precision)?;
-    Some((coefficient, q + i32::from(long)))
+    (power, quantum, 126 - binary_order - ((s * 217706) >> 16))
 }
 
-// The value lies in [low, high] * 2^-shift. Returns its nearest-even integer
-// rounding and whether one decimal digit was dropped to keep `precision`
-// digits, or None unless both endpoints agree on both.
-fn interval_round(low: u128, high: u128, shift: i32, precision: u32) -> Option<(u128, bool)> {
-    if shift <= 0 {
-        return None;
-    }
-    if shift > 128 {
-        return Some((0, false));
-    }
-    let shift = shift as u32;
-    let threshold = pow10(precision);
-    let lower_long = if shift == 128 {
-        false
-    } else {
-        (low >> shift) >= threshold
-    };
-    let upper_long = if shift == 128 {
-        false
-    } else {
-        (high >> shift) >= threshold
-    };
-    // Do not guess the digit count when the interval straddles its threshold.
-    if lower_long != upper_long {
-        return None;
-    }
-    let a = interval_endpoint(low, shift, lower_long);
-    let b = interval_endpoint(high, shift, lower_long);
-    if a != b {
-        return None;
-    }
-    Some((a, lower_long))
-}
-
+// Round m * 2^e once to a coefficient and a decimal quantum. Called only for
+// values the exact u128 paths do not take, with 0 < m < 2^53 and precision in
+// {6, 7, 15}. The exact scaled value lies in [low, low+2] units of 2^-shift.
+// For none of these inputs does that interval contain a rounding midpoint or
+// the digit-count threshold, so rounding low rounds the exact value;
+// no_input_scales_to_a_rounding_boundary checks this for every input.
+#[inline(never)]
 #[expect(
     clippy::arithmetic_side_effects,
-    reason = "caller certifies shift in 1..128; 128 has its own branch; rounded coefficient is bounded by the at-most 15-digit target"
+    reason = "m has at most 53 bits, so E is in -1074..=1023; a 64-by-128-bit product shifted right by 64 is below 2^128; the quantum is at least qmin and at most 302"
 )]
-fn interval_endpoint(h: u128, shift: u32, drop10: bool) -> u128 {
-    if shift == 128 {
-        return u128::from(h > (1_u128 << 127));
+fn rounded_by_cached_power(m: u64, e: i32, precision: u32, qmin: i32) -> (u128, i32) {
+    let (power, quantum, shift) = cached_scale(e + m.bit_width() as i32 - 1, precision, qmin);
+    let w = u128::from(m << m.leading_zeros());
+    let low = w * (power >> 64) + ((w * u128::from(power as u64)) >> 64);
+    let (coefficient, dropped) = round_scaled(low, shift, precision);
+    (coefficient, quantum + i32::from(dropped))
+}
+
+// Nearest-even integer rounding of h * 2^-shift, and whether one decimal
+// digit was dropped to keep `precision` digits.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "every cached scale has shift>=77; 128 and larger shifts have their own branches; the coefficient is at most 10^precision"
+)]
+fn round_scaled(h: u128, shift: i32, precision: u32) -> (u128, bool) {
+    if shift >= 128 {
+        return (u128::from(shift == 128 && h > 1_u128 << 127), false);
     }
     let integer = h >> shift;
     let fraction = h & ((1_u128 << shift) - 1);
-    if drop10 {
+    if integer >= pow10(precision) {
         let quotient = integer / 10;
         let digit = integer % 10;
-        quotient + u128::from(digit > 5 || (digit == 5 && (fraction != 0 || quotient & 1 != 0)))
+        let up = digit > 5 || (digit == 5 && (fraction != 0 || quotient & 1 != 0));
+        (quotient + u128::from(up), true)
     } else {
         let half = 1_u128 << (shift - 1);
-        integer + u128::from(fraction > half || (fraction == half && integer & 1 != 0))
+        let up = fraction > half || (fraction == half && integer & 1 != 0);
+        (integer + u128::from(up), false)
     }
-}
-
-#[expect(
-    clippy::arithmetic_side_effects,
-    clippy::indexing_slicing,
-    reason = "remaining decreases only after chunk-bound checks; residual indexes are 1..26 and shifts are below 63"
-)]
-#[inline(never)]
-fn from_binary_slow<W: Width>(
-    significand: u64,
-    exponent: i32,
-    quantum: i32,
-    neg: bool,
-    precision: u32,
-) -> Converted<W> {
-    let mut integer = DecimalInteger::new(significand);
-    if exponent < 0 {
-        let mut remaining = exponent.unsigned_abs();
-        if remaining >= 999 {
-            integer = deep_subnormal_expansion(significand, remaining);
-            remaining %= 27;
-        }
-        while remaining >= 27 {
-            integer.multiply(BINARY_POW5[27] as u64);
-            remaining -= 27;
-        }
-        if remaining != 0 {
-            integer.multiply(BINARY_POW5[remaining as usize] as u64);
-        }
-    } else {
-        let mut remaining = exponent as u32;
-        while remaining >= 63 {
-            integer.multiply(1 << 63);
-            remaining -= 63;
-        }
-        if remaining != 0 {
-            integer.multiply(1 << remaining);
-        }
-    }
-    integer.round::<W>(quantum, neg, precision)
 }
 
 #[cfg(test)]

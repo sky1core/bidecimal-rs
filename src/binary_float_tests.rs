@@ -1177,34 +1177,6 @@ fn binary_float_integer_argument_premises() {
         assert!(layout.qmin <= 0 && 0 <= layout.qmax);
     }
 
-    // Multiplication is monotone in the positive significand. The largest
-    // possible significand bounds every input at every expansion exponent.
-    let max_significand = (BigUint::from(1_u8) << 53_usize) - BigUint::from(1_u8);
-    assert!(max_significand < BigUint::from(10_u8).pow(18));
-    let mut expanded = max_significand.clone();
-    for _ in 0..=1074 {
-        assert!(expanded < BigUint::from(10_u8).pow(767));
-        let digits = expanded.to_str_radix(10).len();
-        assert!(digits <= 86 * 9);
-        expanded *= 5_u8;
-    }
-    expanded = max_significand;
-    for _ in 0..=971 {
-        assert!(expanded < BigUint::from(10_u8).pow(309));
-        expanded *= 2_u8;
-    }
-
-    let factors = (0..=27)
-        .map(|k| 5_u64.pow(k))
-        .chain((0..=63).map(|k| 1_u64 << k));
-    for factor in factors {
-        assert!(factor <= 1 << 63);
-        let product = (1_000_000_000_u128 - 1) * u128::from(factor) + u128::from(factor - 1);
-        assert!(product < 1_u128 << 93);
-        assert!(product / 1_000_000_000 < u128::from(factor));
-        assert!(product % 1_000_000_000 < 1_000_000_000);
-    }
-
     for binary in [F32, F64] {
         for raw_exponent in 0..binary.exponent_mask() {
             let e = if raw_exponent == 0 {
@@ -1225,21 +1197,21 @@ fn binary_float_integer_argument_premises() {
         }
     }
 
-    // Enumerate the complete length/quantum/precision grid admitted by the
-    // expansion bound, including unreachable combinations for a superset.
+    // Enumerate the complete length/quantum/precision grid of the exact u128
+    // paths, including unreachable combinations for a superset.
     for layout in layouts {
         for source_precision in [f32::DIGITS, f64::DIGITS] {
             let precision = layout.digits.min(source_precision) as usize;
             assert!((6..=15).contains(&precision));
             assert!(10_u128.pow(precision as u32) < u128::MAX);
-            for len in 1_usize..=767 {
-                for quantum in -1074_i32..=0 {
+            for len in 1_usize..=39 {
+                for quantum in -55_i32..=0 {
                     let drop = len
                         .saturating_sub(precision)
                         .max((layout.qmin - quantum).max(0) as usize);
                     let keep = len.saturating_sub(drop);
                     assert!(keep <= precision && keep <= len);
-                    assert!(drop <= 1074);
+                    assert!(drop < 39);
                     let exponent = quantum + drop as i32;
                     assert!(exponent >= layout.qmin);
                     assert!(exponent.checked_add(1).is_some());
@@ -1276,16 +1248,7 @@ fn binary_float_integer_argument_premises() {
 }
 
 #[test]
-fn binary_float_subnormal_integer_cache() {
-    for (index, (limbs, used)) in crate::tables::BINARY_SUBNORMAL_POW5.iter().enumerate() {
-        let actual = limbs[..*used]
-            .iter()
-            .rev()
-            .fold(BigUint::from(0_u8), |n, limb| n * 1_000_000_000_u32 + *limb);
-        assert_eq!(actual, BigUint::from(5_u8).pow(999 + 27 * index as u32));
-        assert_ne!(limbs[used - 1], 0);
-        assert!(limbs[*used..].iter().all(|&v| v == 0));
-    }
+fn binary_float_subnormal_significand_boundaries() {
     for trailing in 0..=52 {
         for significand in [
             1_u64 << trailing,
@@ -1469,7 +1432,7 @@ fn binary_float_clinger_boundaries_and_generated_tables() {
 }
 
 #[test]
-fn binary_float_fixed_width_and_chunk_transition_boundaries() {
+fn binary_float_fixed_width_transition_boundaries() {
     for binary in [F32, F64] {
         for width in 1..=binary.fraction + 1 {
             let m = (1_u64 << width) - 1;
@@ -1489,18 +1452,9 @@ fn binary_float_fixed_width_and_chunk_transition_boundaries() {
                 -56,
                 -55,
                 -54,
-                -109,
-                -108,
-                -107,
-                -82,
-                -81,
-                -80,
                 125 + shift,
                 126 + shift,
                 127 + shift,
-                188 + shift,
-                189 + shift,
-                190 + shift,
             ] {
                 let center = reference_to_rational(&Rational::dyadic(m, exponent), false, binary);
                 if center == 0 || center >= binary.infinity() {

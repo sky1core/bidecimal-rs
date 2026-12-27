@@ -71,10 +71,9 @@ with the contract in [SPEC.md](SPEC.md#binary-floating-point-conversion).
 paths under the bounds below; unresolved intervals use exact decimal text
 and the destination's core floating-point parser.
 `from_f64` rounds the exact binary rational once to `min(P,15)` significant
-decimal digits; `from_f32` uses `min(P,6)`. Both select exact u128 arithmetic,
-a certified cached-power interval, or exact limb expansion under the bounds
-below. The destination's minimum exponent
-is included in the same rounding. Both then use the existing fractional-zero
+decimal digits; `from_f32` uses `min(P,6)`. Both select exact u128 arithmetic
+or one cached power of ten under the bounds below. The destination's minimum
+exponent is included in the same rounding. Both then use the existing fractional-zero
 trimming rule, with exponent zero for every zero result and the source sign
 retained. `to_f64` and `to_f32` round the exact decimal directly to the named
 binary format. These are value-returning methods, not additional modes of
@@ -83,13 +82,14 @@ the arithmetic, parsing, quantize, width-conversion or serde APIs.
 **Verification status.** The current implementation has manual
 whole-domain arguments and independent exact-rational tests, including every
 new path boundary and every cache entry. On 2026-11-06 the implementation
-without the certified interval path from binary passed the gates and all four
+without the cached-power path from binary passed the gates and all four
 exhaustive conversion tests listed in the next table, each exhaustive sign
 lane as one complete run. The four exhaustive checksums equal those recorded
-for the preceding implementation. With the interval path, the gates in the
-table and both `binary_float_exhaustive_f32` lanes passed, and the two
-binary32 checksums are unchanged. The two Decimal32 lanes exercise
-`to_f32` and `to_f64`, which the interval path does not change, and were not
+for the preceding implementation. With the cached-power path, the gates in the
+table, both `binary_float_exhaustive_f32` lanes and
+`cached_power_agrees_with_exact_expansion_on_every_f32` passed, and the two
+binary32 checksums are unchanged. The two Decimal32 lanes exercise `to_f32`
+and `to_f64`, which the cached-power path does not change, and were not
 rerun. The 2026-11-04 gates and the
 2026-11-05 full Decimal32/binary32 checks recorded further below apply to the
 earlier text-based implementation and remain historical evidence. No direct
@@ -99,12 +99,12 @@ extend to these callers.
 | Check on the current implementation | Result |
 |---|---|
 | `cargo fmt --check`; clippy `--all-targets -D warnings`, default, `serde` and all features | Passed |
-| `cargo test --locked`, default / `serde` library | 146 pass, 24 ignored / 164 pass, 25 ignored; the default doctest suite 7 pass |
-| MSRV Rust 1.98.0 `cargo test --locked`, default / `serde` library | 146 pass, 24 ignored / 164 pass, 25 ignored; the default doctest suite 7 pass |
+| `cargo test --locked`, default / `serde` library | 147 pass, 24 ignored / 165 pass, 25 ignored; the default doctest suite 7 pass |
+| MSRV Rust 1.98.0 `cargo test --locked`, default / `serde` library | 147 pass, 24 ignored / 165 pass, 25 ignored; the default doctest suite 7 pass |
 | `cargo build --release --lib --target x86_64-unknown-none`, default and `serde` | Passed |
 | `cargo bench --locked -- --test` | Passed; no timing result |
-| `binary_float_exhaustive_decimal32_positive` / `_negative` (before the interval path) | Each `2^31` raw patterns: 1,922,000,001 accepted and 225,483,647 rejected, both `to_f32` and `to_f64` compared; checksums `6cd87e0075a73583` / `60d04e0075a73583` |
-| `binary_float_exhaustive_f32_positive` / `_negative` (with the interval path) | Each `2^31` raw f32 patterns into all three decimal widths, 6,442,450,944 output comparisons; checksums `000018b120733f8c821723cfed600100` / `000058b120733f8c829893dfed600100` |
+| `binary_float_exhaustive_decimal32_positive` / `_negative` (before the cached-power path) | Each `2^31` raw patterns: 1,922,000,001 accepted and 225,483,647 rejected, both `to_f32` and `to_f64` compared; checksums `6cd87e0075a73583` / `60d04e0075a73583` |
+| `binary_float_exhaustive_f32_positive` / `_negative` (with the cached-power path) | Each `2^31` raw f32 patterns into all three decimal widths, 6,442,450,944 output comparisons; checksums `000018b120733f8c821723cfed600100` / `000058b120733f8c829893dfed600100` |
 
 These ran with Rust 1.99.1 on aarch64 macOS, using the repository commands
 shown in the binary32 coverage section below, two sign lanes at a time. They
@@ -165,43 +165,22 @@ The manual obligations for the exact algorithm selection are:
 3. **Fixed-width exact expansion.** If e>=0 and `bit_width(m)+e <= 128`,
    `m << e` fits u128. If e<0, k=-e<=55 and
    `bit_width(m)+bit_width(5^k) <= 128` imply `m*5^k < 2^128`.
-   The test is conservative: uncertified products leave the u128 path
-   before multiplication. The certified interval path described below is
-   tried next, and an interval it cannot certify selects limb expansion.
-   The nonzero exact integer has at most 39 digits.
-   For `0 < drop < 39`, division by the existing `10^drop` table gives an
-   exact quotient and remainder. `drop>=39` is below half because
-   `2^128 < 5*10^38`. No discarded part is rounded before the final unit
-   is chosen.
-4. **Limb exact expansion.** An 86-limb base-`10^9` array holds 774
-   decimal digits. The negative-exponent integer is less than
-   `2^53 * 5^1074 < 10^767`; a nonnegative-exponent binary64 integer is
-   below `2^1024 < 10^309`. Each chunk multiplies by `5^27` or `2^63`,
-   followed by the table-selected remainder power. With B=`10^9`, F<=2^63
-   and carry<F, `limb*F+carry <= B*F-1 < 2^93`, so u128 arithmetic is exact.
-   Division by B preserves the limb and carry bounds. A final carry may
-   span several limbs and is appended by repeated division by B. Every
-   intermediate integer is bounded by the full expansion; thus every
-   append fits the array. Each chunk decreases the remaining power.
-   For k=-e>=999, three exact cached integers `5^999`, `5^1026` and
-   `5^1053` replace the initial chunks. Since k<=1074, `floor(k/27)` is
-   37..39; multiplying that cache by m and `5^(k mod 27)` reconstructs
-   exactly the same integer. Both factors are at most `2^63`, every
-   intermediate remains below the full expansion, and rounding is unchanged.
-5. **One decimal rounding decision.** Let L be the exact digit count,
-   q the terminating quantum, and K the selected 7, 15 or 6 digits. Choose
-   `drop = max(L-K, qmin-q, 0)` once. For limbs, L is nine times the count
-   of lower limbs plus the top limb's digit count. Write drop=`9h+r`,
-   `0<=r<9`. Accumulating the limbs from h upward gives at most K+r<=23
-   digits, so it fits u128. Division by `10^r` gives the retained prefix.
-   For r>0 its remainder is compared to `10^r/2` and lower limbs supply
-   sticky; for r=0 the highest discarded limb is compared to `5*10^8`
-   and the remaining lower limbs supply sticky. These are exactly the
-   full expansion's below-half/tie/above-half classes. Increment at above
-   half or at half with an odd retained coefficient. `drop>L` is below
-   half; `drop=L` includes the half-minimum case with an even zero prefix.
-   Neither path creates or rereads ASCII expansion digits.
-6. **Carry, fitting and trimming.** The retained coefficient before
+   The test in `exact_integer` is conservative: uncertified products leave
+   the u128 path before multiplication and take the
+   [cached-power path](#cached-power-path-from-binary).
+   The nonzero exact integer has at most 39 digits. Division by the
+   existing `10^drop` table gives an exact quotient and remainder. No
+   discarded part is rounded before the final unit is chosen.
+4. **One decimal rounding decision.** On the u128 path let L be the exact
+   digit count, q the terminating quantum, and K the selected 7, 15 or 6
+   digits. Choose `drop = max(L-K, qmin-q, 0)` once. Here q is at least -55
+   and every qmin is at most -101, so `drop = max(L-K, 0) <= 33` is below L,
+   and the `drop>L` and `drop>=39` branch of `rounded_integer` is not
+   reached. The exact quotient by `10^drop` is the retained prefix, and its
+   remainder is compared to half the divisor. Increment at above half or at
+   half with an odd retained coefficient. The cached-power path makes its one
+   decision as described in its section.
+5. **Carry, fitting and trimming.** The retained coefficient before
    rounding is below `10^K` and afterward at most `10^K`. Equality is
    normalized by exact division by ten and an exponent increment. An
    exponent above qmax is reduced only by exact zero padding within P
@@ -209,7 +188,7 @@ The manual obligations for the exact algorithm selection are:
    satisfy `c < 10^P` and `qmin <= q <= qmax`. Zero has exponent zero and
    the source sign. The existing fractional-zero trimming is exact and
    does not introduce another rounding or remove positive-exponent zeros.
-7. **Exact text outside certified paths.** A decimal has at most 34
+6. **Exact text outside certified paths.** A decimal has at most 34
    coefficient digits and q in -6176..6111. Scientific syntax needs at most
    41 ASCII bytes in the 48-byte stack buffer. A u64 coefficient is written
    by repeated quotient/remainder by ten; a larger coefficient is split at
@@ -218,20 +197,20 @@ The manual obligations for the exact algorithm selection are:
    Bounds and grammar guarantee valid UTF-8 and valid parser input. The
    f32 path invokes the f32 parser directly. These exact algorithm choices
    do not return approximations or recover from conversion errors.
-8. **Tables and specials.** Small tables are built in const functions from
+7. **Tables and specials.** Small tables are built in const functions from
    integer arithmetic: 56 u128 powers `5^0..5^55` (896 bytes), 23 exact f64
    powers `10^0..10^22` (184 bytes), and 11 exact f32 powers `10^0..10^10`
    (44 bytes), totaling 1,124 bytes before compiler elimination. Floating
    entries cast the existing exact integer power tables. An additional
    651-entry u128 cache occupies 10,416 bytes and stores the normalized
    floor of each `5^q`, q=-342..308. Its literal entries are independently
-   checked against BigUint division. Three const-built 86-limb integer
-   caches with lengths occupy 1,056 bytes on 64-bit targets (1,044 on 32-bit).
+   checked against BigUint division. Conversion from binary adds 30 entries
+   (480 bytes) for q=309..338.
    No runtime integer exponentiation is used. Classification precedes
    finite arithmetic. Signed zero/infinity and quiet NaN sign/payload
    transport retain their existing masks and destination-fit rules; NaN
    fields never go through floating arithmetic.
-9. **Cached-power intervals to binary.** For nonzero C exceeding u64,
+8. **Cached-power intervals to binary.** For nonzero C exceeding u64,
    let d=digits(C)-19 and write `C/10^d=w+theta`, `0<=theta<1`;
    otherwise w=C and theta=0. Use Q=q+d. With w<=u64::MAX,
    Q>308 implies binary64 overflow, and Q<-342 is below half its minimum
@@ -261,24 +240,19 @@ Rust dispatch, arithmetic, indexing, parser, or composition.
 ### Checked integer-argument premises
 
 `binary_float_integer_argument_premises` independently checks the sealed
-format limits, source precision, maximum expansion envelopes at every
-exponent, all chunk factors `5^0..5^27` and `2^0..2^63`, and their carry bounds.
-It enumerates lengths 1..767, quantum -1074..0, precisions 6/7/15, final unit
-and index bounds, guard/sticky/parity classes, padding powers and scientific
-text capacity.
+format limits, source precision and the exponent range after cancellation.
+It enumerates lengths 1..39, quantum -55..0, precisions 6/7/15, final unit
+bounds, guard/sticky/parity classes, padding powers and scientific text
+capacity.
 
 `binary_float_clinger_boundaries_and_generated_tables` compares full output
 bits against the BigUint oracle on both sides of the Clinger coefficient and
 exponent limits and the integer-rational width/exponent limits. It checks
 every new table entry independently, including exact rational equality for
-floating powers. `binary_float_fixed_width_and_chunk_transition_boundaries`
-checks neighbors of the u128 bit-width admission boundaries, the k=55
-power limit and the limb-expansion chunk boundaries, for significand widths
-1..53 in f64 and 1..24 in f32, both signs and every decimal destination:
-k = 80..82 and 107..109 for `5^27` chunks in both source types, and stored
-binary exponents e = 125..127 and 188..190 for `2^63` chunks in f64. A finite
-f32 always satisfies `24 + e <= 128` for e >= 0, so it never reaches the
-positive limb chunks. Existing tests
+floating powers. `binary_float_fixed_width_transition_boundaries`
+checks neighbors of the u128 bit-width admission boundaries and the k=55
+power limit, for significand widths 1..53 in f64 and 1..24 in f32, both
+signs and every decimal destination. Existing tests
 continue to cover ties, carry, direct f32 rounding, decimal underflow and
 binary subnormal/overflow boundaries. The ordinary independent references
 do not use these production tables, helpers or the core parser as expected
@@ -290,9 +264,10 @@ all fitting widths. `binary_float_cached_powers_and_rounding_intervals`
 checks every cache entry, the binary exponent formula, all cache exponents,
 17..34-digit random coefficients, truncated-tail neighbors, and even/odd
 binary32 midpoints through the u128/text boundary. Expectations use the
-independent BigUint rational oracle. `binary_float_subnormal_integer_cache`
-checks the three complete cached integers, limb lengths, all cancellation
-counts and cache-transition neighbors against the independent from oracle.
+independent BigUint rational oracle. `binary_float_subnormal_significand_boundaries`
+checks the smallest and largest binary64 significand with each count of
+trailing zeros, for subnormals and small exponents, against the independent
+from oracle.
 
 ### Fixed-version core parser contract
 
@@ -343,13 +318,12 @@ NaN payloads or gradual underflow. Cross-compilation is not ARM runtime
 execution. Caller-modified floating-point environments and arbitrary foreign
 runtime helper replacements have not been validated here.
 
-### Certified interval path from binary
+### Cached-power path from binary
 
-After the exact u128 paths decline an input, `interval_from_binary` attempts
-a fixed-width certificate before the exact limb expansion. It receives a
-nonzero cancelled significand `m < 2^53`, precision 6, 7 or 15, and the
-destination's `qmin`. Let `x = m * 2^e` and `E = e + floor(log2(m))`; then
-`-1074 <= E <= 1023`.
+Inputs that the exact u128 paths do not take are converted by
+`rounded_by_cached_power`. It receives a nonzero cancelled significand
+`m < 2^53`, precision 6, 7 or 15, and the destination's `qmin`. Let
+`x = m * 2^e` and `E = e + floor(log2(m))`; then `-1074 <= E <= 1023`.
 
 The signed fixed-point expressions are exact floor identities on the stated
 finite domains, not approximations for arbitrary arguments:
@@ -365,78 +339,83 @@ normalized cache entries by exact division. The 651-entry
 `BINARY_POW5_CACHE` keeps its indexing, and the 30-entry
 `BINARY_POW5_CACHE_EXT` covers s=309..=338.
 
-Put `a = floor(E * log10(2))` and `q = max(a - precision + 1, qmin)`.
-Because `2^E <= x < 2^(E+1)`, the decimal order of x is a or a+1. Before
-the clamp, `x / 10^q < 2 * 10^precision`, so dropping at most one decimal
-digit is sufficient, and raising q to qmin only reduces the scaled value.
-q lies in -338..=302, so the cache covers every reachable s=-q.
+**Scale.** Put `a = floor(E * log10(2))` and
+`q = max(a - precision + 1, qmin)`. Because `2^E <= x < 2^(E+1)`, the decimal
+order of x is a or a+1. Before the clamp, `x / 10^q < 2 * 10^precision`, so
+dropping at most one decimal digit is sufficient, and raising q to qmin only
+reduces the scaled value. q lies in -338..=302, so the cache covers every
+s=-q. For `b = floor(log2(5^s))`, the cache holds
+`C = floor(5^s * 2^(127-b))`. Normalize `w = m * 2^z` to 64 bits. The two
+64-by-64 products give `low = floor(w*C / 2^64)` exactly. The identity
+`floor(s*log2(10)) = s+b` gives the shift
+`f = 126 - E - floor(s*log2(10))` that scales the product to `x / 10^q`.
+q, C and f depend only on E, the precision and qmin; `cached_scale` returns
+them.
 
-For `b = floor(log2(5^s))`, the cache holds `C = floor(5^s * 2^(127-b))`.
-Normalize `w = m * 2^z` to 64 bits. The two 64-by-64 products give
-`low = floor(w*C / 2^64)` exactly. Cache truncation and the discarded low
-product bits each contribute less than one, so the untruncated product lies
-in `[low, low+2]`. An overflow in either checked addition declines the
-input. The identity `floor(s*log2(10)) = s+b` makes the code's shift scale
-this interval to `x / 10^q`.
+**Enclosure.** Cache truncation and the discarded low product bits each
+contribute less than one, so `X = 2^f * x / 10^q` lies in `[low, low+2)`.
 
-`interval_round` declines a nonpositive shift. For a shift above 128 the
-upper endpoint scales below one half, which certifies zero. Shift 128 is
-handled without a 128-bit shift of a u128; exactly one half rounds to even
-zero. Otherwise both endpoints must agree on whether a decimal digit is
-dropped and on the nearest-even result. When a digit is dropped, the
-rounding uses that digit together with the binary fraction and the parity
-of the retained digits, so the value is rounded once. Nearest-even rounding
-is monotone, so agreement of the endpoints certifies every value between
-them. Disagreement selects exact limb expansion. The existing `finish`
-handles the decimal carry, a zero at qmin, exponent padding and overflow,
-and the public conversion then removes trailing fraction zeros.
+**No boundary.** The rounded result changes only where X crosses a midpoint
+`(j + 1/2) * 2^f`, a midpoint `(10*j + 5) * 2^f` after a dropped digit, or the
+digit-count threshold `10^precision * 2^f`. For no input of this path does
+`[low, low+2]` contain such a boundary, so rounding `low` rounds X. In
+particular no input of this path is an exact decimal tie.
+`no_input_scales_to_a_rounding_boundary` checks this for every binary64 and
+binary32 input of the path and all three widths. For a fixed E the untruncated
+product is linear in the significand, and a boundary B lies in `[low, low+2]`
+exactly when the product lies in `[(B-2) * 2^64, (B+1) * 2^64)`. The inputs of
+one E form one arithmetic progression, or one for each count of trailing
+zeros where the exact u128 paths take part of them. For each progression the
+test asks for the first member that satisfies this congruence condition, with
+exact integers and a Euclidean recursion, and requires that none exists. It
+covers both midpoint families over the whole progression, which is a superset
+of the boundaries that apply. It selects the inputs with `reduced_significand`
+and `exact_integer` and reads C and f from `cached_scale`, the functions the
+conversion itself calls.
+`first_multiple_in_matches_enumeration` compares the recursion with
+enumeration for every argument up to modulus 24. When f exceeds 128,
+`low + 2 < 2^128` is below one half, and the result is zero.
+
+**Rounding.** `round_scaled` rounds `low * 2^-f` once, nearest-even. When a
+digit is dropped, the rounding uses that digit together with the binary
+fraction and the parity of the retained digits. f is at least 77 for every
+E. Shift 128 is handled without a 128-bit shift of a u128. The existing
+`finish` handles the decimal carry, a zero at qmin, exponent padding and
+overflow, and the public conversion then removes trailing fraction zeros.
+
+The enclosure and the reduction to the congruence condition are written
+arguments; the test checks the condition for every input. It is not a machine
+proof of the Rust function.
 
 `src/interval_tests.rs` tests the path without test code in the product
-functions. `endpoint_rounding_edges` and
-`interval_round_rejects_endpoints_that_disagree` call the two rounding
-functions with endpoints on each side of a midpoint, of the digit-count
-threshold and of the dropped-digit midpoint, with shifts 128 and 129 and
-with nonpositive shifts. `qmin_clamp_covers_shift_128_and_zero` and
-`finish_handles_decimal_carry_qmin_and_overflow` cover the clamp, carry and
-overflow. The 402 rows of `interval_fixtures.tsv` hold results computed with
-Python `Fraction` together with the bits the implementation before this path
-returned. They cover both source types, the three destination widths, both
-signs, subnormals, underflow, qmin, carry and overflow neighbourhoods.
-`python3 verification/check_interval_fixtures.py` recomputes the stored
-answers by rational division and BID encoding without calling Rust.
-`fraction_fixtures_match_the_public_result_and_both_paths` requires, for
-each row, that the public method returns the stored bits, that exact limb
-expansion returns them, and that the interval path certifies the same
-fields. `interval_agrees_with_exact_expansion_on_fixed_seed_inputs` draws
-20,000 binary64 and 20,000 binary32 bit patterns and, for those that reach
-this path, compares the interval result, exact limb expansion and the
-public result for the three widths.
-`interval_agrees_with_exact_expansion_at_both_ends_of_every_binary64_class`
-takes every binary64 exponent and every significand bit length after
-cancellation. For the smallest and the largest significand of each such class
-that reaches this path, and for the three widths, it requires that the
-interval path certifies, that the result equals exact limb expansion, and that
-the arguments passed to `finish` satisfy `coefficient <= 10^precision` and
-`exponent >= qmin`. The loop runs these checks 612,786 times; the count
-includes repeated patterns and, for exponents without cancellation,
-significands between the two ends. The ignored
-`interval_agrees_with_exact_expansion_on_every_f32` compares the interval
-result with exact limb expansion for every binary32 pattern that reaches
-this path and each width. These tests call exact limb expansion directly
-because the public methods select it only when the interval path declines.
+functions. Its reference is an exact expansion of the source value in
+base-`10^9` limbs that uses no cached power.
 
-Within a class the cached power and both shifts are fixed, and `low` does
-not decrease as the significand grows. Without a dropped digit the threshold
-comparison bounds the coefficient by `10^precision`. With a dropped digit the
-coefficient does not decrease as `low` grows, so the largest significand of
-the class bounds it. The clamp keeps the exponent at or above `qmin`. This
-argument and the class test together cover the arguments this path passes to
-`finish` for every binary64 input it certifies. They are not a machine proof.
-
-No binary64 input for which the interval path declines is known, and the
-tests do not show that none exists. The limb expansion therefore remains.
-The binary64 domain is not enumerated, and no direct machine proof of the
-interval path is claimed.
+- `scaled_rounding_edges` calls the rounding function on each side of a
+  midpoint, of the digit-count threshold and of the dropped-digit midpoint,
+  and at shifts 128 and 129. `qmin_clamp_covers_shift_128_and_zero` and
+  `finish_handles_decimal_carry_qmin_and_overflow` cover the clamp, carry and
+  overflow.
+- The 402 rows of `interval_fixtures.tsv` hold results computed with Python
+  `Fraction` together with the bits the implementation before this path
+  returned. They cover both source types, the three destination widths, both
+  signs, subnormals, underflow, qmin, carry and overflow neighbourhoods.
+  `python3 verification/check_interval_fixtures.py` recomputes the stored
+  answers by rational division and BID encoding without calling Rust.
+  `fraction_fixtures_match_the_public_result_and_both_paths` compares each row
+  with the public method, this path and the reference.
+- `cached_power_agrees_with_exact_expansion_on_fixed_seed_inputs` draws 20,000
+  binary64 and 20,000 binary32 bit patterns and, for those that take this path
+  (18,947 and 8,121), compares this path, the reference and the public result
+  for the three widths.
+- `cached_power_agrees_with_exact_expansion_at_both_ends_of_every_binary64_class`
+  compares this path with the reference for the smallest and the largest
+  significand of every binary64 exponent and significand bit length after
+  cancellation, except where an exact u128 path takes the input. The loop runs
+  612,786 comparisons; the count includes repeated patterns and, for exponents
+  without cancellation, significands between the two ends.
+- The ignored `cached_power_agrees_with_exact_expansion_on_every_f32` compares
+  them for every binary32 pattern of this path and each width.
 
 ### Independent reference and class coverage obligations
 
@@ -452,13 +431,13 @@ For binary-to-decimal, independently form the binary rational, determine its
 decimal order by integer comparisons, and select the one rounding unit from
 K and qmin. Exact quotient/remainder rounding, exponent fitting and the
 fractional-zero policy determine the independently encoded BID result.
-This rational-division reference differs from the production fixed decimal
-expansion and guard/sticky implementation.
+This rational-division reference shares no code with the production u128 and
+cached-power paths.
 
 | Input partition | Required checks and argument |
 |---|---|
 | Each decimal width; every exponent; coefficient zero/unit/maximum and neighbors of binary and decimal powers | Independent fields determine the exact rational and canonical encoding; compare target bits for both binary types, not text alone |
-| Every source binary exponent class; normal/subnormal/zero; significand extremes and neighbors | Bit decoding determines an exact rational in every class; expansion bounds cover every interior significand |
+| Every source binary exponent class; normal/subnormal/zero; significand extremes and neighbors | Bit decoding determines an exact rational in every class; the u128 width certificate and the congruence check of the cached-power path cover every interior significand |
 | No discard or discard; precision- or qmin-limited; less/equal/more than half; retained even/odd; carry/no carry | The one quotient/remainder grid determines nearest-even throughout each class; include 15-, 7- and 6-digit ties and source neighbors |
 | Destination zero/subnormal/normal boundaries and overflow threshold, both signs | Exact comparisons distinguish the threshold and its neighbors; where a threshold is not representable in the source, use the source values bracketing it rather than asserting it is an input |
 | Exact and inexact decimal cohorts; exponent padding; fractional-zero trimming; signed zero | Compare full result fields and bits, including exponent zero for every binary-to-decimal zero; do not infer a cohort from formatted text |
@@ -1347,7 +1326,7 @@ retained evidence is not a substitute for a proof.
 
 | Family and exact required domain | What is unproven and why it is hard | Retained evidence |
 |---|---|---|
-| `to_f64`, `to_f32`, `from_f64`, `from_f32`: every canonical decimal value and every source binary bit pattern for all three widths | No direct machine proof covers exact expansion, buffer and limb bounds, one-rounding selection, carry, fitting, trim composition, core parser behavior, or signed-special mapping. Existing helper proofs do not prove these callers, and core source inspection is not a proof of every parser input. | [Binary floating-point conversion](#binary-floating-point-conversion): manual full-domain arguments, enumerated numerical premises and fixed-version source arguments; completed independent-reference, property, gate and stated exhaustive runs. No direct conversion machine proof is claimed. |
+| `to_f64`, `to_f32`, `from_f64`, `from_f32`: every canonical decimal value and every source binary bit pattern for all three widths | No direct machine proof covers the converted value, the ranges of the conversion arithmetic, buffer bounds, one-rounding selection, carry, fitting, trim composition, core parser behavior, or signed-special mapping. Existing helper proofs do not prove these callers, and core source inspection is not a proof of every parser input. | [Binary floating-point conversion](#binary-floating-point-conversion): manual full-domain arguments, enumerated numerical premises and fixed-version source arguments; completed independent-reference, property, gate and stated exhaustive runs. No direct conversion machine proof is claimed. |
 | Composition of native general addition/subtraction with public dispatch: every canonical operand pair and result width, specials and all three modes | The parts are proved separately: `addsub_proofs::special_*` prove the results with an infinity or NaN operand; `addsub_proofs::route_*` prove extraction, the kernel preconditions at every call, encoding and the public overflow mapping for the sign `sum_is_negative` returns, with the kernels stubbed; and `verus_goal::lemma_rounded_meets_goal` proves that every result the kernel contracts allow meets the goal clauses. `types::proofs::sum_is_negative_gives_the_sign_of_a_nonzero_sum` proves that `sum_is_negative` returns the sign of the exact nonzero sum or difference for every ordering its `kernel::cmp` stub returns, and Verus proves that `cmp_128` returns the exact order. Unproven, as arguments: that the generic W128 comparison entry point calls `cmp_128` directly; that `sum_is_negative` is called only after a kernel `Err(Overflow)`, which by the kernel contracts implies a nonzero exact sum or difference, so the zero sum outside its contract does not arise; and the joining of the Kani and Verus results: the stubs assert exactly the Verus preconditions of the functions they replace and may return every result that those contracts allow. | The sealed operand implementations and selection assertions, canonical-storage proofs, `addsub_all_27_coefficient_gap_sign_classes`, general exact/compression boundary tests and independent BigInt differentials. These do not constitute dedicated coverage of every narrow-only boundary; see the explicit coverage limitation below. |
 | Special-value dispatch and results: all canonical operands, width combinations, modes, quantize targets, multiple steps and parsing/formatting inputs | Addition and subtraction are proved by `addsub_proofs::special_*` above for every canonical operand pair with an infinity or NaN, and `addsub_proofs::route_*` cover the finite pairs. Multiplication and division are proved by `muldiv_proofs::special_*` above for every canonical operand pair with an infinity or NaN and, for division, every pair with a finite zero divisor, every width combination and mode, and `muldiv_proofs::route_*` prove that the other finite pairs reach the kernels. Quantize, rounding to a multiple, including its zero and negative step errors, and narrowing width conversion are proved by `special_proofs::*` above for every canonical special operand, target exponent, step and mode, and `route_proofs::*` prove that the finite operands reach `kernel::quantize`, `kernel::round_to_multiple` and `types::narrow`. For the other operations, public class dispatch, NaN selection/quieting/payload fitting, invalid-operation results, directed overflow mapping, total comparison and OrderedDecimal key semantics have no full-domain direct proof. Kani also covers special storage, constants and widening/narrowing back; the finite Verus proofs assume their finite preconditions. | The Infinity and NaN source argument, every test in `src/special_tests.rs`, special branches of the four Decimal32 exhaustive tests, and the independent finite differentials. |
 | Caller preconditions of the representation rows: every call from production code that Verus does not verify of `InRange::checked`, `InRange::unchecked`, `unpack_canonical_128`, `canonical`, `is_largest_finite` and `exceeds_max` | Unproven: `checked`, `unchecked`, `is_largest_finite` and `exceeds_max` need `W` to be one of the three formats; `unchecked` also needs the value in range; `unpack_canonical_128` needs a finite canonical encoding; `canonical` needs `c<2^127` and `q<=2^31-39`; `exceeds_max` needs `c<=10^P-1`. The callers (the public types' constants and methods, including both trailing-zero value methods, `mul`, the multiple rounding paths and the parsers `parse_32`, `parse_64`, `parse_chunks` and `parse_general`) are not verified. At the `unchecked` calls in the public `quantize` and `round_to_multiple` methods, `route_proofs::quantize_*` and `route_proofs::multiple_*` prove that finite operands are in range, and `special_proofs::quantize_special_*` and `special_proofs::multiple_special_*` prove that an infinite or NaN operand, for `round_to_multiple` a pair with one, never reaches the kernel call that takes these values. | `Width` is sealed and implemented only by the three formats; finite storage comes from validated finite bits or `encode`; special storage is classified before finite extraction; the value-range argument recorded at each caller; the Kani harnesses and tests that exercise those callers. |

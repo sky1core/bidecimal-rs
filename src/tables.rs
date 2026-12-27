@@ -1223,38 +1223,3 @@ pub(crate) const BINARY_POW5_CACHE_EXT: [u128; 30] = [
     0xb3bd72ed2af29e1fa988e2cd4f62d19d,
     0xe0accfa875af45a793eb1b80a33b8605,
 ];
-
-pub(crate) const BINARY_SUBNORMAL_POW5: [([u32; 86], usize); 3] = build_binary_subnormal_pow5();
-
-#[expect(
-    clippy::arithmetic_side_effects,
-    clippy::indexing_slicing,
-    reason = "39 multiplications build at most 5^1053 (737 digits, 82 limbs); a base-10^9 limb times 5^27 plus carry fits u128; n=37..39 indexes three entries"
-)]
-const fn build_binary_subnormal_pow5() -> [([u32; 86], usize); 3] {
-    let mut result = [([0; 86], 0); 3];
-    let mut limbs = [0; 86];
-    limbs[0] = 1;
-    let mut used = 1;
-    let mut n = 1;
-    while n <= 39 {
-        let mut carry = 0_u128;
-        let mut i = 0;
-        while i < used {
-            let product = limbs[i] as u128 * BINARY_POW5[27] + carry;
-            limbs[i] = (product % 1_000_000_000) as u32;
-            carry = product / 1_000_000_000;
-            i += 1;
-        }
-        while carry != 0 {
-            limbs[used] = (carry % 1_000_000_000) as u32;
-            carry /= 1_000_000_000;
-            used += 1;
-        }
-        if n >= 37 {
-            result[n - 37] = (limbs, used);
-        }
-        n += 1;
-    }
-    result
-}
